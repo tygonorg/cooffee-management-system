@@ -259,7 +259,7 @@ impl DbPool {
 
         match self {
             Self::Sqlite(pool) => {
-                let mut tx = pool.begin().await?;
+                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
                 let invoice_number = next_invoice_number_sqlite(&mut tx, &prefix).await?;
 
                 sqlx::query(
@@ -318,9 +318,7 @@ impl DbPool {
             }
             Self::Postgres(pool) => {
                 let mut tx = pool.begin().await?;
-                sqlx::query("SELECT pg_advisory_xact_lock(71001)")
-                    .execute(&mut *tx)
-                    .await?;
+                // Lock 71001 is acquired inside next_invoice_number_pg before reading max invoice_number
                 let invoice_number = next_invoice_number_pg(&mut tx, &prefix).await?;
 
                 sqlx::query(
@@ -819,7 +817,7 @@ impl DbPool {
 
         match self {
             Self::Sqlite(pool) => {
-                let mut tx = pool.begin().await?;
+                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
                 sqlx::query(
                     "UPDATE orders
                      SET channel = ?, delivery_source = ?, table_id = ?, discount_type = ?, discount_value = ?,
@@ -909,7 +907,7 @@ impl DbPool {
 
         match self {
             Self::Sqlite(pool) => {
-                let mut tx = pool.begin().await?;
+                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
                 insert_prepared_items_sqlite(&mut tx, order_id, &prepared, now).await?;
                 recompute_order_totals_sqlite(&mut tx, order_id, now).await?;
                 tx.commit().await?;
@@ -958,7 +956,7 @@ impl DbPool {
 
         match self {
             Self::Sqlite(pool) => {
-                let mut tx = pool.begin().await?;
+                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
                 sqlx::query(
                     "UPDATE order_items SET quantity = ?, line_total = ?, notes = ? WHERE id = ? AND order_id = ?",
                 )
@@ -1004,7 +1002,7 @@ impl DbPool {
         let now = Utc::now();
         match self {
             Self::Sqlite(pool) => {
-                let mut tx = pool.begin().await?;
+                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
                 sqlx::query("DELETE FROM order_items WHERE id = ? AND order_id = ?")
                     .bind(item_id)
                     .bind(order_id)
@@ -1115,7 +1113,7 @@ impl DbPool {
 
         match self {
             Self::Sqlite(pool) => {
-                let mut tx = pool.begin().await?;
+                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
                 let invoice_number = next_invoice_number_sqlite(&mut tx, &prefix).await?;
                 sqlx::query(
                     "INSERT INTO orders (
@@ -1211,9 +1209,7 @@ impl DbPool {
             }
             Self::Postgres(pool) => {
                 let mut tx = pool.begin().await?;
-                sqlx::query("SELECT pg_advisory_xact_lock(71001)")
-                    .execute(&mut *tx)
-                    .await?;
+                // Lock 71001 is acquired inside next_invoice_number_pg before reading max invoice_number
                 let invoice_number = next_invoice_number_pg(&mut tx, &prefix).await?;
                 sqlx::query(
                     "INSERT INTO orders (
@@ -1329,7 +1325,7 @@ impl DbPool {
         let now = Utc::now();
         match self {
             Self::Sqlite(pool) => {
-                let mut tx = pool.begin().await?;
+                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
                 let order: (String, String, Option<String>, i64, String, i64, i32, String) =
                     sqlx::query_as(
                         "SELECT invoice_number, status, table_id, subtotal, discount_type, discount_value, vat_percent, notes
@@ -1407,6 +1403,16 @@ impl DbPool {
             }
             Self::Postgres(pool) => {
                 let mut tx = pool.begin().await?;
+                // Acquire cash-ledger lock before FOR UPDATE to match refund_order lock order (71002 -> orders row)
+                if req
+                    .payments
+                    .iter()
+                    .any(|p| p.method.trim().eq_ignore_ascii_case("cash"))
+                {
+                    sqlx::query("SELECT pg_advisory_xact_lock(71002)")
+                        .execute(&mut *tx)
+                        .await?;
+                }
                 let order: (String, String, Option<String>, i64, String, i64, i32, String) =
                     sqlx::query_as(
                         "SELECT invoice_number, status, table_id, subtotal, discount_type, discount_value, vat_percent, notes
@@ -1506,7 +1512,7 @@ impl DbPool {
 
         match self {
             Self::Sqlite(pool) => {
-                let mut tx = pool.begin().await?;
+                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
                 let (status, table_id): (String, Option<String>) =
                     sqlx::query_as("SELECT status, table_id FROM orders WHERE id = ?")
                         .bind(order_id)
@@ -1593,7 +1599,7 @@ impl DbPool {
 
         let refunded_cash: i64 = match self {
             Self::Sqlite(pool) => {
-                let mut tx = pool.begin().await?;
+                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
                 let (invoice_number, status): (String, String) =
                     sqlx::query_as("SELECT invoice_number, status FROM orders WHERE id = ?")
                         .bind(order_id)
@@ -1831,6 +1837,9 @@ async fn next_invoice_number_pg(
     tx: &mut Transaction<'_, Postgres>,
     prefix: &str,
 ) -> AppResult<String> {
+    sqlx::query("SELECT pg_advisory_xact_lock(71001)")
+        .execute(&mut **tx)
+        .await?;
     let pattern = format!("{}%", prefix);
     let last: Option<String> = sqlx::query_scalar(
         "SELECT invoice_number FROM orders WHERE invoice_number LIKE $1 ORDER BY invoice_number DESC LIMIT 1",
@@ -1862,6 +1871,9 @@ async fn ledger_head_sqlite(tx: &mut Transaction<'_, Sqlite>) -> AppResult<(i64,
 }
 
 async fn ledger_head_pg(tx: &mut Transaction<'_, Postgres>) -> AppResult<(i64, Option<DateTime<Utc>>)> {
+    sqlx::query("SELECT pg_advisory_xact_lock(71002)")
+        .execute(&mut **tx)
+        .await?;
     let balance: i64 = sqlx::query_scalar(
         "SELECT CAST(COALESCE(SUM(net_cash_delta), 0) AS BIGINT) FROM cash_ledger",
     )

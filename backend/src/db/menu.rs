@@ -520,7 +520,7 @@ impl DbPool {
 
         match self {
             Self::Sqlite(pool) => {
-                let mut tx = pool.begin().await?;
+                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
                 sqlx::query(
                     "INSERT INTO modifier_groups (id, name, selection_type, is_required, sort_order)
                      VALUES (?, ?, ?, ?, ?)",
@@ -615,7 +615,7 @@ impl DbPool {
 
         match self {
             Self::Sqlite(pool) => {
-                let mut tx = pool.begin().await?;
+                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
                 sqlx::query(
                     "UPDATE modifier_groups SET name = ?, selection_type = ?, is_required = ?, sort_order = ?
                      WHERE id = ?",
@@ -1076,7 +1076,7 @@ impl DbPool {
 
         match self {
             Self::Sqlite(pool) => {
-                let mut tx = pool.begin().await?;
+                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
                 sqlx::query(
                     "INSERT INTO products (id, category_id, sku, name, description, image_url, base_price, status, sort_order, created_at, updated_at)
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1250,7 +1250,7 @@ impl DbPool {
         let now = Utc::now();
         match self {
             Self::Sqlite(pool) => {
-                let mut tx = pool.begin().await?;
+                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
                 sqlx::query(
                     "UPDATE products
                      SET category_id = ?, sku = ?, name = ?, description = ?, image_url = ?, base_price = ?, status = ?, sort_order = ?, updated_at = ?

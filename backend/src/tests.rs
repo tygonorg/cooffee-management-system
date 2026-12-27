@@ -1206,3 +1206,122 @@ async fn phase1_pos_split_payment_cash_ledger_refund_and_dashboard_work() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(logs["total"], 1);
 }
+
+#[tokio::test]
+async fn phase1_concurrent_cash_orders_on_sqlite_file_succeed_atomically() {
+    struct TempSqliteGuard(String);
+    impl Drop for TempSqliteGuard {
+        fn drop(&mut self) {
+            for suffix in ["", "-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{}{}", self.0, suffix));
+            }
+        }
+    }
+
+    let db_path = format!("/tmp/cafe_concurrency_test_{}.db", uuid::Uuid::new_v4());
+    let guard = TempSqliteGuard(db_path.clone());
+
+    let mut cfg = Config::for_test();
+    cfg.database_url = format!("sqlite://{}?mode=rwc", db_path);
+
+    let db = DbPool::connect(&cfg.database_url).await.unwrap();
+    db.run_migrations().await.unwrap();
+    db.seed_demo_data_if_empty(&cfg.store_timezone)
+        .await
+        .unwrap();
+    let app = create_router(db.clone(), cfg);
+
+    let cashier_token = login_with_password(&app, "cashier", "cashier123").await;
+    let (status, menu) =
+        send_json(&app, Method::GET, "/api/menu/pos", Some(&cashier_token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let cf02 = menu["products"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["sku"] == "CF02")
+        .unwrap();
+    let cf02_id = cf02["id"].as_str().unwrap().to_string();
+    let unit_price = cf02["base_price"].as_i64().unwrap();
+    assert_eq!(unit_price, 35_000);
+
+    const CONCURRENT_ORDERS: usize = 8;
+    let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(CONCURRENT_ORDERS));
+    let mut handles = Vec::with_capacity(CONCURRENT_ORDERS);
+
+    for _ in 0..CONCURRENT_ORDERS {
+        let app_clone = app.clone();
+        let token_clone = cashier_token.clone();
+        let prod_id = cf02_id.clone();
+        let b = barrier.clone();
+        handles.push(tokio::spawn(async move {
+            b.wait().await;
+            send_json(
+                &app_clone,
+                Method::POST,
+                "/api/orders",
+                Some(&token_clone),
+                Some(json!({
+                    "channel": "take_away",
+                    "items": [{ "product_id": prod_id, "quantity": 1 }],
+                    "payments": [{
+                        "method": "cash",
+                        "amount": unit_price,
+                        "cash_received": 50_000
+                    }]
+                })),
+            )
+            .await
+        }));
+    }
+
+    let mut invoice_numbers = Vec::with_capacity(CONCURRENT_ORDERS);
+    for handle in handles {
+        let (status, body) = handle.await.unwrap();
+        assert_eq!(
+            status,
+            StatusCode::CREATED,
+            "concurrent POST /api/orders failed: {:?}",
+            body
+        );
+        assert_eq!(body["total_amount"], unit_price);
+        invoice_numbers.push(body["invoice_number"].as_str().unwrap().to_string());
+    }
+
+    invoice_numbers.sort();
+    let prefix = &invoice_numbers[0][..invoice_numbers[0].len() - 4];
+    for (idx, inv) in invoice_numbers.iter().enumerate() {
+        let expected = format!("{}{:04}", prefix, idx + 1);
+        assert_eq!(
+            inv, &expected,
+            "expected sequential unique invoice_number {}, got {:?}",
+            expected, invoice_numbers
+        );
+    }
+
+    let (status, ledger) = send_json(
+        &app,
+        Method::GET,
+        "/api/cash-ledger?page=1&page_size=20",
+        Some(&cashier_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let expected_total = unit_price * CONCURRENT_ORDERS as i64;
+    assert_eq!(ledger["total"], CONCURRENT_ORDERS as i64);
+    assert_eq!(ledger["total_cash_in"], expected_total);
+    assert_eq!(ledger["current_balance"], expected_total);
+
+    let mut items = ledger["items"].as_array().unwrap().clone();
+    assert_eq!(items.len(), CONCURRENT_ORDERS);
+    items.reverse(); // API returns newest first (DESC)
+    for (idx, entry) in items.iter().enumerate() {
+        assert_eq!(entry["net_cash_delta"], unit_price);
+        assert_eq!(entry["running_balance"], unit_price * (idx as i64 + 1));
+    }
+
+    drop(app);
+    drop(db);
+    drop(guard);
+}

@@ -613,7 +613,7 @@ impl DbPool {
 
         let moved_order_ids = match self {
             Self::Sqlite(pool) => {
-                let mut tx = pool.begin().await?;
+                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
                 let order_ids: Vec<String> = if let Some(ref oid) = req.order_id {
                     let exists: Option<String> = sqlx::query_scalar(
                         "SELECT id FROM orders WHERE id = ? AND table_id = ? AND status = 'open'",
@@ -768,7 +768,7 @@ impl DbPool {
 
         let (src_order_id, tgt_order_id, merged_count) = match self {
             Self::Sqlite(pool) => {
-                let mut tx = pool.begin().await?;
+                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
                 let src_oid: String = if let Some(ref oid) = req.source_order_id {
                     sqlx::query_scalar(
                         "SELECT id FROM orders WHERE id = ? AND table_id = ? AND status = 'open'",
