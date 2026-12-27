@@ -464,3 +464,250 @@ async fn settings_update_and_validation_work() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(logs["total"], 1);
 }
+
+#[tokio::test]
+async fn vietnamese_case_insensitive_search_works_for_users_and_audit_logs() {
+    let (app, _) = setup_app().await;
+    let admin_token = login_with_password(&app, "admin", "admin123").await;
+
+    // Create users with Vietnamese Đ/đ and diacritics to exercise full Unicode case-folding
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/users",
+        Some(&admin_token),
+        Some(json!({
+            "username": "staff_dien",
+            "full_name": "Đặng Quốc Điện",
+            "role": "cashier",
+            "password": "password123",
+            "pin": "5555"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/users",
+        Some(&admin_token),
+        Some(json!({
+            "username": "staff_dong",
+            "full_name": "Đình Đồng",
+            "role": "barista",
+            "password": "password123",
+            "pin": "6666"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, _) = send_json(
+        &app,
+        Method::PUT,
+        "/api/settings",
+        Some(&admin_token),
+        Some(json!({
+            "store_name": "Cà Phê Điện Biên Phủ",
+            "vat_percent": 8,
+            "receipt_paper_width": "80mm",
+            "timezone": "Asia/Ho_Chi_Minh"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // /api/users: uppercase Vietnamese with tone mark (TC-P0-067)
+    let (status, users) = send_json(
+        &app,
+        Method::GET,
+        "/api/users?search=MINH%20QU%E1%BA%A2N",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = users.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["username"], "admin");
+
+    // /api/users: lowercase Vietnamese with tone mark & leading/trailing whitespace
+    let (status, users) = send_json(
+        &app,
+        Method::GET,
+        "/api/users?search=%20%20nguy%E1%BB%85n%20%20",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = users.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["username"], "admin");
+
+    // /api/users: Đ/đ case folding
+    let (status, users) = send_json(
+        &app,
+        Method::GET,
+        "/api/users?search=%C4%91i%E1%BB%87n",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = users.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["username"], "staff_dien");
+
+    let (status, users) = send_json(
+        &app,
+        Method::GET,
+        "/api/users?search=%C4%90%E1%BA%B6NG",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = users.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["username"], "staff_dien");
+
+    // /api/users: combined with role filter
+    let (status, users) = send_json(
+        &app,
+        Method::GET,
+        "/api/users?role=cashier&search=MINH%20QU%E1%BA%A2N",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(users.as_array().unwrap().len(), 0);
+
+    // /api/audit-logs: matches actor user_full_name ("Nguyễn Minh Quản") case-insensitively
+    let (status, logs) = send_json(
+        &app,
+        Method::GET,
+        "/api/audit-logs?search=MINH%20QU%E1%BA%A2N",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let total_admin = logs["total"].as_i64().unwrap();
+    assert!(total_admin >= 3);
+
+    // /api/audit-logs: matches details_json for both "Đặng Quốc Điện" and "Cà Phê Điện Biên Phủ"
+    let (status, logs) = send_json(
+        &app,
+        Method::GET,
+        "/api/audit-logs?search=%C4%91i%E1%BB%87n",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(logs["total"], 2);
+    let actions: Vec<&str> = logs["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["action"].as_str().unwrap())
+        .collect();
+    assert!(actions.contains(&"user.create"));
+    assert!(actions.contains(&"settings.update"));
+
+    // /api/audit-logs: combined action filter + uppercase Vietnamese search
+    let (status, logs) = send_json(
+        &app,
+        Method::GET,
+        "/api/audit-logs?action=settings.update&search=%C4%90I%E1%BB%86N%20BI%C3%8AN",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(logs["total"], 1);
+    assert_eq!(logs["items"][0]["action"], "settings.update");
+
+    // /api/audit-logs: pagination metadata and created_at DESC ordering for Đ/đ search
+    let (status, all_d) = send_json(
+        &app,
+        Method::GET,
+        "/api/audit-logs?search=%C4%91&page=1&page_size=100",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let total_d = all_d["total"].as_i64().unwrap();
+    assert!(total_d >= 3);
+    let all_items = all_d["items"].as_array().unwrap();
+    assert_eq!(all_items.len() as i64, total_d);
+    for pair in all_items.windows(2) {
+        let t0 = pair[0]["created_at"].as_str().unwrap();
+        let t1 = pair[1]["created_at"].as_str().unwrap();
+        assert!(t0 >= t1, "expected created_at DESC: {} >= {}", t0, t1);
+    }
+
+    let (status, p1) = send_json(
+        &app,
+        Method::GET,
+        "/api/audit-logs?search=%C4%91&page=1&page_size=2",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(p1["total"], total_d);
+    assert_eq!(p1["page"], 1);
+    assert_eq!(p1["page_size"], 2);
+    assert_eq!(p1["total_pages"], (total_d + 1) / 2);
+    assert_eq!(p1["items"].as_array().unwrap().len(), 2);
+
+    let (status, p2) = send_json(
+        &app,
+        Method::GET,
+        "/api/audit-logs?search=%C4%91&page=2&page_size=2",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(p2["total"], total_d);
+    assert_eq!(p2["page"], 2);
+    assert_eq!(p2["page_size"], 2);
+    assert_eq!(p2["total_pages"], (total_d + 1) / 2);
+    assert!(!p2["items"].as_array().unwrap().is_empty());
+
+    let p1_ids: Vec<&str> = p1["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    let p2_ids: Vec<&str> = p2["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    for id in &p2_ids {
+        assert!(!p1_ids.contains(id), "duplicate id across pages: {}", id);
+    }
+
+    // /api/audit-logs: non-matching search returns empty list with total_pages = 1
+    let (status, empty) = send_json(
+        &app,
+        Method::GET,
+        "/api/audit-logs?search=KHONG_TON_TAI_12345",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(empty["total"], 0);
+    assert_eq!(empty["total_pages"], 1);
+    assert_eq!(empty["items"].as_array().unwrap().len(), 0);
+}

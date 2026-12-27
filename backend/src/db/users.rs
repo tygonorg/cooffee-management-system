@@ -142,17 +142,26 @@ impl DbPool {
                 if let Some(is_active) = filter.is_active {
                     qb.push(" AND is_active = ").push_bind(is_active);
                 }
-                if let Some(search) = filter.search.as_deref().filter(|s| !s.trim().is_empty()) {
-                    let pattern = format!("%{}%", search.trim());
-                    qb.push(" AND (LOWER(username) LIKE LOWER(")
-                        .push_bind(pattern.clone())
-                        .push(") OR LOWER(full_name) LIKE LOWER(")
-                        .push_bind(pattern)
-                        .push("))");
-                }
+                let search_needle = filter
+                    .search
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_lowercase);
 
                 qb.push(" ORDER BY created_at ASC");
-                qb.build_query_as::<UserRecord>().fetch_all(pool).await?
+                let rows = qb.build_query_as::<UserRecord>().fetch_all(pool).await?;
+                // SQLite's built-in LOWER()/LIKE only case-folds ASCII, so filter Unicode search in Rust.
+                if let Some(needle) = search_needle {
+                    rows.into_iter()
+                        .filter(|u| {
+                            u.username.to_lowercase().contains(&needle)
+                                || u.full_name.to_lowercase().contains(&needle)
+                        })
+                        .collect()
+                } else {
+                    rows
+                }
             }
             Self::Postgres(pool) => {
                 let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
