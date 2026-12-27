@@ -1,0 +1,34 @@
+# Run full stack in Docker using SQLite (no Postgres container needed)
+# Usage: docker compose -f docker-compose.sqlite.yml up --build
+
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8080
+      DATABASE_URL: sqlite:///app/data/dashboard.db?mode=rwc
+      CORS_ORIGIN: ${CORS_ORIGIN:-*}
+      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-true}
+      RUST_LOG: ${RUST_LOG:-dashboard_backend=info,tower_http=info}
+    ports:
+      - "${BACKEND_PORT:-8080}:8080"
+    volumes:
+      - sqlite_data:/app/data
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${FRONTEND_PORT:-3000}:80"
+
+volumes:
+  sqlite_data:
