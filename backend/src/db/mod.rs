@@ -1,4 +1,6 @@
-pub mod items;
+pub mod audit;
+pub mod settings;
+pub mod users;
 
 use std::{path::Path, str::FromStr, time::Duration};
 
@@ -27,6 +29,7 @@ impl DbPool {
             let options = SqliteConnectOptions::from_str(database_url)?
                 .create_if_missing(true)
                 .journal_mode(SqliteJournalMode::Wal)
+                .foreign_keys(true)
                 .busy_timeout(Duration::from_secs(5));
 
             let pool = SqlitePoolOptions::new()
@@ -47,7 +50,7 @@ impl DbPool {
             Ok(Self::Postgres(pool))
         } else {
             Err(AppError::Config(format!(
-                "Unsupported DATABASE_URL scheme: '{}'. Expected 'sqlite:' or 'postgres://'.",
+                "DATABASE_URL không được hỗ trợ: '{}'. Chỉ hỗ trợ 'sqlite:' hoặc 'postgres://'.",
                 database_url
             )))
         }
@@ -83,6 +86,28 @@ impl DbPool {
         }
         Ok(())
     }
+
+    pub async fn seed_demo_data_if_empty(&self, default_timezone: &str) -> AppResult<()> {
+        let seeded_users = self.seed_demo_users_if_empty().await?;
+        let seeded_settings = self.seed_default_settings_if_empty(default_timezone).await?;
+
+        if seeded_users || seeded_settings {
+            self.record_audit_log(crate::models::NewAuditLog {
+                user_id: None,
+                action: "system.seed".to_string(),
+                entity_type: "system".to_string(),
+                entity_id: None,
+                details: serde_json::json!({
+                    "seeded_users": seeded_users,
+                    "seeded_settings": seeded_settings,
+                    "timezone": default_timezone,
+                }),
+            })
+            .await?;
+        }
+
+        Ok(())
+    }
 }
 
 fn ensure_sqlite_parent_dir(database_url: &str) -> AppResult<()> {
@@ -100,7 +125,7 @@ fn ensure_sqlite_parent_dir(database_url: &str) -> AppResult<()> {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(|e| {
                 AppError::Config(format!(
-                    "Failed to create SQLite directory '{}': {}",
+                    "Không thể tạo thư mục SQLite '{}': {}",
                     parent.display(),
                     e
                 ))

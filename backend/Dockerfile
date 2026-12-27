@@ -21,7 +21,7 @@ RUN apt-get update \
 RUN useradd --create-home --shell /bin/bash appuser
 WORKDIR /app
 
-COPY --from=builder /app/target/release/dashboard-backend /usr/local/bin/dashboard-backend
+COPY --from=builder /app/target/release/cafe-management-backend /usr/local/bin/cafe-management-backend
 RUN mkdir -p /app/data && chown -R appuser:appuser /app
 
 USER appuser
@@ -29,11 +29,12 @@ USER appuser
 ENV HOST=0.0.0.0
 ENV PORT=8080
 ENV DATABASE_URL=sqlite:///app/data/dashboard.db?mode=rwc
-ENV RUST_LOG=dashboard_backend=info,tower_http=info
+ENV STORE_TIMEZONE=Asia/Ho_Chi_Minh
+ENV RUST_LOG=cafe_management_backend=info,tower_http=info
 
 EXPOSE 8080
 
 HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \
     CMD curl -fsS http://127.0.0.1:8080/api/health || exit 1
 
-CMD ["dashboard-backend"]
+CMD ["cafe-management-backend"]

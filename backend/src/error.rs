@@ -8,20 +8,32 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum AppError {
-    #[error("Resource not found")]
+    #[error("Không tìm thấy dữ liệu yêu cầu")]
     NotFound,
 
-    #[error("Invalid request: {0}")]
+    #[error("{0}")]
     BadRequest(String),
 
-    #[error("Database error: {0}")]
+    #[error("{0}")]
+    Unauthorized(String),
+
+    #[error("{0}")]
+    Forbidden(String),
+
+    #[error("{0}")]
+    Conflict(String),
+
+    #[error("Lỗi cơ sở dữ liệu: {0}")]
     Database(#[from] sqlx::Error),
 
-    #[error("Migration error: {0}")]
+    #[error("Lỗi migration cơ sở dữ liệu: {0}")]
     Migrate(#[from] sqlx::migrate::MigrateError),
 
-    #[error("Configuration error: {0}")]
+    #[error("Lỗi cấu hình: {0}")]
     Config(String),
+
+    #[error("Lỗi hệ thống: {0}")]
+    Internal(String),
 }
 
 impl IntoResponse for AppError {
@@ -29,21 +41,31 @@ impl IntoResponse for AppError {
         let (status, message) = match &self {
             AppError::NotFound => (StatusCode::NOT_FOUND, self.to_string()),
             AppError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg.clone()),
+            AppError::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, msg.clone()),
+            AppError::Forbidden(msg) => (StatusCode::FORBIDDEN, msg.clone()),
+            AppError::Conflict(msg) => (StatusCode::CONFLICT, msg.clone()),
             AppError::Database(err) => {
                 tracing::error!(error = ?err, "database error");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    "Internal database error".to_string(),
+                    "Lỗi cơ sở dữ liệu nội bộ".to_string(),
                 )
             }
             AppError::Migrate(err) => {
                 tracing::error!(error = ?err, "migration error");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    "Database migration failed".to_string(),
+                    "Không thể chạy migration cơ sở dữ liệu".to_string(),
                 )
             }
             AppError::Config(msg) => (StatusCode::INTERNAL_SERVER_ERROR, msg.clone()),
+            AppError::Internal(msg) => {
+                tracing::error!(error = %msg, "internal error");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Đã xảy ra lỗi hệ thống nội bộ".to_string(),
+                )
+            }
         };
 
         (status, Json(json!({ "error": message }))).into_response()

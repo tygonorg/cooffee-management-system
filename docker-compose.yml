@@ -3,15 +3,15 @@ services:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-dashboard}
-      POSTGRES_USER: ${POSTGRES_USER:-dashboard}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dashboard}
+      POSTGRES_DB: ${POSTGRES_DB:-cafe_management}
+      POSTGRES_USER: ${POSTGRES_USER:-cafe}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cafe}
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dashboard} -d ${POSTGRES_DB:-dashboard}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cafe} -d ${POSTGRES_DB:-cafe_management}"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -27,10 +27,13 @@ services:
     environment:
       HOST: 0.0.0.0
       PORT: 8080
-      DATABASE_URL: postgres://${POSTGRES_USER:-dashboard}:${POSTGRES_PASSWORD:-dashboard}@postgres:5432/${POSTGRES_DB:-dashboard}
+      DATABASE_URL: postgres://${POSTGRES_USER:-cafe}:${POSTGRES_PASSWORD:-cafe}@postgres:5432/${POSTGRES_DB:-cafe_management}
+      JWT_SECRET: ${JWT_SECRET:-cafe-dev-jwt-secret-change-in-production-32chars}
+      JWT_EXPIRES_HOURS: ${JWT_EXPIRES_HOURS:-24}
+      STORE_TIMEZONE: ${STORE_TIMEZONE:-Asia/Ho_Chi_Minh}
       CORS_ORIGIN: ${CORS_ORIGIN:-*}
       SEED_DEMO_DATA: ${SEED_DEMO_DATA:-true}
-      RUST_LOG: ${RUST_LOG:-dashboard_backend=info,tower_http=info}
+      RUST_LOG: ${RUST_LOG:-cafe_management_backend=info,tower_http=info}
     ports:
       - "${BACKEND_PORT:-8080}:8080"
 
