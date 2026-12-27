@@ -97,7 +97,7 @@ export function OverviewPage() {
           <div>
             <span className="inline-flex items-center gap-1.5 rounded-full bg-roast-500/20 px-3 py-1 text-xs font-semibold text-roast-300 ring-1 ring-roast-400/30">
               <CheckCircle2 className="h-3.5 w-3.5" />
-              Phase 3 — POS, KDS, Ca &amp; Kho/WAC/NCC đã sẵn sàng
+              Phiên bản v1.0 — Hệ thống Quản lý Quán Cà Phê hoàn chỉnh
             </span>
             <h2 className="mt-3 text-2xl font-bold tracking-tight sm:text-3xl">
               Xin chào, {data.current_user.full_name}

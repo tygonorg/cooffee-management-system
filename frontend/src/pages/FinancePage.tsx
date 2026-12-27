@@ -787,7 +787,7 @@ export function FinancePage() {
                           <td className="whitespace-nowrap px-4 py-3 text-xs text-espresso-600 tabular-nums">
                             <div>{tx.tx_date}</div>
                             <div className="text-[11px] text-espresso-400">
-                              {formatDateTimeVN(tx.created_at).slice(11)}
+                              {formatDateTimeVN(tx.created_at).slice(0, 8)}
                             </div>
                           </td>
                           <td className="px-4 py-3 text-xs font-semibold text-espresso-900">

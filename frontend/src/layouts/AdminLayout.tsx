@@ -1,5 +1,5 @@
 import { useState, useEffect, type ReactNode } from 'react';
-import { NavLink, useNavigate, useLocation } from 'react-router-dom';
+import { NavLink, Link, useNavigate, useLocation } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   Coffee,
@@ -23,6 +23,7 @@ import {
   Wallet,
   Receipt,
   CalendarClock,
+  BookOpen,
 } from 'lucide-react';
 import { api } from '../api/client';
 import { useAuth } from '../contexts/AuthContext';
@@ -135,6 +136,11 @@ const SYSTEM_NAV_ITEMS: NavItem[] = [
     icon: <Settings className="h-[18px] w-[18px]" />,
     roles: ['admin'],
   },
+  {
+    to: '/manual',
+    label: 'Hướng dẫn sử dụng',
+    icon: <BookOpen className="h-[18px] w-[18px]" />,
+  },
 ];
 
 const ROUTE_TITLES: Record<string, { title: string; subtitle: string }> = {
@@ -197,6 +203,10 @@ const ROUTE_TITLES: Record<string, { title: string; subtitle: string }> = {
   '/settings': {
     title: 'Cài đặt quán & VietQR',
     subtitle: 'Thông tin quán, tài khoản ngân hàng VietQR, VAT và khổ giấy in bill',
+  },
+  '/manual': {
+    title: 'Hướng dẫn sử dụng',
+    subtitle: 'Tài liệu thao tác chi tiết kèm 20 ảnh minh họa thực tế cho chủ quán & nhân viên',
   },
 };
 
@@ -265,7 +275,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
               {settings?.store_name ?? 'Cà Phê Mộc'}
             </p>
             <p className="text-[11px] font-medium text-espresso-300">
-              Vận hành · Phase 5
+              Vận hành · v1.0
             </p>
           </div>
         </div>
@@ -282,7 +292,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
       {/* Navigation */}
       <nav className="flex-1 overflow-y-auto px-3 py-4">
         <p className="mb-2 px-3 text-[10px] font-semibold tracking-wider text-espresso-400 uppercase">
-          Vận hành quán (Phase 1–5)
+          Vận hành quán
         </p>
         <div className="space-y-1">
           {visibleOps.map((item) => (
@@ -444,7 +454,19 @@ export function AdminLayout({ children }: { children: ReactNode }) {
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-3">
+          <div className="flex shrink-0 items-center gap-2.5 sm:gap-3">
+            <Link
+              to="/manual"
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                location.pathname === '/manual'
+                  ? 'bg-roast-100 text-roast-800 ring-1 ring-roast-300'
+                  : 'bg-cream-100 text-espresso-700 hover:bg-roast-100 hover:text-roast-800'
+              }`}
+              title="Mở tài liệu hướng dẫn sử dụng"
+            >
+              <BookOpen className="h-3.5 w-3.5 text-roast-600" />
+              <span className="hidden sm:inline">Hướng dẫn</span>
+            </Link>
             <span className="hidden rounded-lg bg-cream-100 px-3 py-1.5 text-xs font-medium text-espresso-600 tabular-nums md:inline-flex">
               {formatDateTimeVN(now, settings?.timezone ?? 'Asia/Ho_Chi_Minh')}
             </span>

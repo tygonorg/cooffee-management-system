@@ -39,6 +39,9 @@ const SettingsPage = lazy(() =>
 const AuditLogsPage = lazy(() =>
   import('./pages/AuditLogsPage').then((m) => ({ default: m.AuditLogsPage })),
 );
+const ManualPage = lazy(() =>
+  import('./pages/ManualPage').then((m) => ({ default: m.ManualPage })),
+);
 
 function PageFallback() {
   return (
@@ -230,6 +233,17 @@ export function App() {
                   <ProtectedRoute allowedRoles={['admin']}>
                     <AdminLayout>
                       <SettingsPage />
+                    </AdminLayout>
+                  </ProtectedRoute>
+                }
+              />
+
+              <Route
+                path="/manual"
+                element={
+                  <ProtectedRoute>
+                    <AdminLayout>
+                      <ManualPage />
                     </AdminLayout>
                   </ProtectedRoute>
                 }
