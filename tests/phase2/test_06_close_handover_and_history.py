@@ -505,9 +505,9 @@ def run(runner: TestRunner, ctx: TestContext) -> None:
         for required in ("shift.open", "shift.cash_movement", "shift.close"):
             assert_true(required in actions, f"Thiếu audit log action {required!r}")
         close_log = next(e for e in logs if e["action"] == "shift.close")
-        details = close_log.get("details") or {}
+        details = json.loads(close_log.get("details_json") or "{}")
         for k in ("shift_code", "expected_cash", "actual_cash", "cash_variance", "handover_verified"):
-            assert_true(k in details, f"audit shift.close thiếu details.{k}")
+            assert_true(k in details, f"audit shift.close thiếu details_json.{k}")
 
     runner.run("TC-P2-057", group, "Chặn chốt ca khi không có ca đang mở (400)", tc_057)
     runner.run("TC-P2-058", group, "Tính tổng đủ 9 mệnh giá VNĐ (500k -> 1k)", tc_058)

@@ -476,6 +476,10 @@ class SseStreamClient:
                 raw_line = resp.readline()
             except (socket.timeout, TimeoutError):
                 continue
+            except AttributeError:
+                if self._stop.is_set():
+                    break
+                raise
             except OSError:
                 break
             if not raw_line:
