@@ -3432,3 +3432,268 @@ async fn phase5_hr_profiles_schedules_pin_attendance_and_payroll_work() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(payroll["items"].as_array().unwrap().len(), 4);
 }
+
+#[tokio::test]
+async fn phase5_regression_tc_p5_036_mid_month_prepaid_expense_pnl_additivity() {
+    let (app, _db) = setup_app().await;
+    let admin_token = login_with_password(&app, "admin", "admin123").await;
+    let manager_token = login_with_password(&app, "manager", "manager123").await;
+
+    let (_, cats) = send_json(&app, Method::GET, "/api/finance/expense-categories", Some(&admin_token), None).await;
+    let cats_arr = cats.as_array().unwrap();
+    let rent_cat_id = cats_arr.iter().find(|c| c["code"] == "RENT").unwrap()["id"].as_str().unwrap().to_string();
+    let utils_cat_id = cats_arr.iter().find(|c| c["code"] == "UTILITIES").unwrap()["id"].as_str().unwrap().to_string();
+
+    // Prepaid 3-month expense dated mid-month (2028-03-15): March slice = 30_000_000₫ over 31 days.
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/finance/expenses",
+        Some(&admin_token),
+        Some(json!({
+            "category_id": rent_cat_id,
+            "title": "Chi phí trả trước giữa tháng 3/2028",
+            "amount": 90_000_000,
+            "expense_date": "2028-03-15",
+            "amortize_months": 3
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+
+    // Non-amortized expense dated 2028-03-15 must NOT leak into 2028-03-01..2028-03-10.
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/finance/expenses",
+        Some(&admin_token),
+        Some(json!({
+            "category_id": utils_cat_id,
+            "title": "Điện nước 15/03/2028 (không phân bổ)",
+            "amount": 500_000,
+            "expense_date": "2028-03-15",
+            "amortize_months": 1
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+
+    let (st, pnl_01_10) = send_json(
+        &app,
+        Method::GET,
+        "/api/finance/pnl?from=2028-03-01&to=2028-03-10",
+        Some(&manager_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, pnl_11_31) = send_json(
+        &app,
+        Method::GET,
+        "/api/finance/pnl?from=2028-03-11&to=2028-03-31",
+        Some(&manager_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, pnl_01_31) = send_json(
+        &app,
+        Method::GET,
+        "/api/finance/pnl?from=2028-03-01&to=2028-03-31",
+        Some(&manager_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    assert_eq!(pnl_01_10["fixed_expenses"].as_i64().unwrap(), 9_677_419);
+    assert_eq!(pnl_01_10["variable_expenses"].as_i64().unwrap(), 0);
+    assert_eq!(pnl_01_10["total_opex"].as_i64().unwrap(), 9_677_419);
+
+    assert_eq!(pnl_11_31["fixed_expenses"].as_i64().unwrap(), 20_322_581);
+    assert_eq!(pnl_11_31["variable_expenses"].as_i64().unwrap(), 500_000);
+
+    assert_eq!(pnl_01_31["fixed_expenses"].as_i64().unwrap(), 30_000_000);
+    assert_eq!(pnl_01_31["variable_expenses"].as_i64().unwrap(), 500_000);
+
+    assert_eq!(
+        pnl_01_10["fixed_expenses"].as_i64().unwrap() + pnl_11_31["fixed_expenses"].as_i64().unwrap(),
+        pnl_01_31["fixed_expenses"].as_i64().unwrap(),
+    );
+    assert_eq!(
+        pnl_01_10["total_opex"].as_i64().unwrap() + pnl_11_31["total_opex"].as_i64().unwrap(),
+        pnl_01_31["total_opex"].as_i64().unwrap(),
+    );
+
+    for pnl in [&pnl_01_10, &pnl_11_31, &pnl_01_31] {
+        let daily_opex_sum: i64 = pnl["daily_series"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["opex"].as_i64().unwrap())
+            .sum();
+        assert_eq!(daily_opex_sum, pnl["total_opex"].as_i64().unwrap());
+    }
+}
+
+#[tokio::test]
+async fn phase5_regression_tc_p5_068_split_same_fund_monotonic_financial_tx_order() {
+    let (app, _db) = setup_app().await;
+    let admin_token = login_with_password(&app, "admin", "admin123").await;
+    let manager_token = login_with_password(&app, "manager", "manager123").await;
+    let cashier_token = login_with_password(&app, "cashier", "cashier123").await;
+
+    let by_code = |arr: &[serde_json::Value], code: &str| -> serde_json::Value {
+        arr.iter().find(|f| f["code"] == code).unwrap().clone()
+    };
+    let (_, funds_init) = send_json(&app, Method::GET, "/api/finance/fund-accounts", Some(&admin_token), None).await;
+    let fa_init = funds_init.as_array().unwrap();
+    let ewallet_init_obj = by_code(fa_init, "EWALLET_DELIVERY");
+    let ewallet_id = ewallet_init_obj["id"].as_str().unwrap().to_string();
+    let bank_id = by_code(fa_init, "BANK_ACCOUNT")["id"].as_str().unwrap().to_string();
+    let init_ewallet = ewallet_init_obj["current_balance"].as_i64().unwrap();
+
+    let (_, products) = send_json(&app, Method::GET, "/api/products", Some(&admin_token), None).await;
+    let cf02 = products.as_array().unwrap().iter().find(|p| p["sku"] == "CF02").unwrap();
+    let cf02_id = cf02["id"].as_str().unwrap().to_string();
+    let cf02_price = cf02["base_price"].as_i64().unwrap();
+    let total = cf02_price * 2;
+    let card_amt = cf02_price + 5_000;
+    let ewallet_amt = total - card_amt;
+    assert!(ewallet_amt > 0);
+
+    // Split payment with card + ewallet (both route to EWALLET_DELIVERY in the same DB transaction).
+    let (st, order) = send_json(
+        &app,
+        Method::POST,
+        "/api/orders",
+        Some(&cashier_token),
+        Some(json!({
+            "channel": "take_away",
+            "items": [{ "product_id": cf02_id, "quantity": 2 }],
+            "payments": [
+                { "method": "card", "amount": card_amt },
+                { "method": "ewallet", "amount": ewallet_amt }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let order_id = order["id"].as_str().unwrap().to_string();
+
+    let assert_ledger_consistent = |items: &[serde_json::Value], start_bal: i64, cur_bal: i64| {
+        assert!(!items.is_empty());
+        assert_eq!(items[0]["balance_after"].as_i64().unwrap(), cur_bal);
+        for w in items.windows(2) {
+            let t_newer = chrono::DateTime::parse_from_rfc3339(w[0]["created_at"].as_str().unwrap()).unwrap();
+            let t_older = chrono::DateTime::parse_from_rfc3339(w[1]["created_at"].as_str().unwrap()).unwrap();
+            assert!(
+                t_newer > t_older,
+                "expected strictly monotonic created_at DESC: {} <= {}",
+                t_newer,
+                t_older
+            );
+        }
+        let mut running = start_bal;
+        for row in items.iter().rev() {
+            let amt = row["amount"].as_i64().unwrap();
+            let tx_type = row["tx_type"].as_str().unwrap();
+            if matches!(tx_type, "inflow" | "transfer_in") {
+                running += amt;
+            } else {
+                running -= amt;
+            }
+            assert_eq!(row["balance_after"].as_i64().unwrap(), running);
+        }
+        assert_eq!(running, cur_bal);
+    };
+
+    let (_, funds_after_pay) = send_json(&app, Method::GET, "/api/finance/fund-accounts", Some(&admin_token), None).await;
+    let cur_after_pay = by_code(funds_after_pay.as_array().unwrap(), "EWALLET_DELIVERY")["current_balance"].as_i64().unwrap();
+    assert_eq!(cur_after_pay, init_ewallet + total);
+    let (st, tx_pay) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/finance/transactions?fund_account_id={}&page_size=50", ewallet_id),
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let pay_items = tx_pay["items"].as_array().unwrap();
+    assert_eq!(pay_items.len(), 2);
+    assert_ledger_consistent(pay_items, init_ewallet, cur_after_pay);
+
+    // Refund the split order (two outflows on EWALLET_DELIVERY in the same DB transaction).
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/orders/{}/refund", order_id),
+        Some(&manager_token),
+        Some(json!({ "reason": "Test thứ tự sổ quỹ TC-P5-068" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (_, funds_after_refund) = send_json(&app, Method::GET, "/api/finance/fund-accounts", Some(&admin_token), None).await;
+    let cur_after_refund = by_code(funds_after_refund.as_array().unwrap(), "EWALLET_DELIVERY")["current_balance"].as_i64().unwrap();
+    assert_eq!(cur_after_refund, init_ewallet);
+    let (st, tx_refund) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/finance/transactions?fund_account_id={}&page_size=50", ewallet_id),
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let refund_items = tx_refund["items"].as_array().unwrap();
+    assert_eq!(refund_items.len(), 4);
+    assert_ledger_consistent(refund_items, init_ewallet, cur_after_refund);
+
+    // Immediate transfer and manual transaction must also stay strictly monotonic.
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/finance/fund-accounts/transfer",
+        Some(&admin_token),
+        Some(json!({
+            "from_account_id": ewallet_id,
+            "to_account_id": bank_id,
+            "amount": 100_000,
+            "note": "Đối soát sau hoàn tiền"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/finance/transactions/manual",
+        Some(&admin_token),
+        Some(json!({
+            "fund_account_id": ewallet_id,
+            "tx_type": "inflow",
+            "amount": 25_000,
+            "note": "Điều chỉnh thủ công"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+
+    let (_, funds_final) = send_json(&app, Method::GET, "/api/finance/fund-accounts", Some(&admin_token), None).await;
+    let cur_final = by_code(funds_final.as_array().unwrap(), "EWALLET_DELIVERY")["current_balance"].as_i64().unwrap();
+    assert_eq!(cur_final, init_ewallet - 100_000 + 25_000);
+    let (st, tx_final) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/finance/transactions?fund_account_id={}&page_size=50", ewallet_id),
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let final_items = tx_final["items"].as_array().unwrap();
+    assert_eq!(final_items.len(), 6);
+    assert_ledger_consistent(final_items, init_ewallet, cur_final);
+}

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use sqlx::{FromRow, Postgres, Sqlite, Transaction};
 use uuid::Uuid;
 
@@ -325,15 +325,23 @@ impl DbPool {
                 let new_from = from_acc.current_balance - req.amount;
                 let new_to = to_acc.current_balance + req.amount;
 
+                let out_ts = next_fund_tx_ts_sqlite(&mut tx, from_id, now).await?;
+                let in_ts = next_fund_tx_ts_sqlite(
+                    &mut tx,
+                    to_id,
+                    now + chrono::Duration::milliseconds(1),
+                )
+                .await?;
+
                 sqlx::query("UPDATE fund_accounts SET current_balance = ?, updated_at = ? WHERE id = ?")
                     .bind(new_from)
-                    .bind(now)
+                    .bind(out_ts)
                     .bind(from_id)
                     .execute(&mut *tx)
                     .await?;
                 sqlx::query("UPDATE fund_accounts SET current_balance = ?, updated_at = ? WHERE id = ?")
                     .bind(new_to)
-                    .bind(now)
+                    .bind(in_ts)
                     .bind(to_id)
                     .execute(&mut *tx)
                     .await?;
@@ -363,7 +371,7 @@ impl DbPool {
                 .bind(&out_note)
                 .bind(&tx_date)
                 .bind(actor_id)
-                .bind(now)
+                .bind(out_ts)
                 .execute(&mut *tx)
                 .await?;
 
@@ -381,7 +389,7 @@ impl DbPool {
                 .bind(&in_note)
                 .bind(&tx_date)
                 .bind(actor_id)
-                .bind(now + chrono::Duration::milliseconds(1))
+                .bind(in_ts)
                 .execute(&mut *tx)
                 .await?;
 
@@ -426,15 +434,23 @@ impl DbPool {
                 let new_from = from_acc.current_balance - req.amount;
                 let new_to = to_acc.current_balance + req.amount;
 
+                let out_ts = next_fund_tx_ts_pg(&mut tx, from_id, now).await?;
+                let in_ts = next_fund_tx_ts_pg(
+                    &mut tx,
+                    to_id,
+                    now + chrono::Duration::milliseconds(1),
+                )
+                .await?;
+
                 sqlx::query("UPDATE fund_accounts SET current_balance = $1, updated_at = $2 WHERE id = $3")
                     .bind(new_from)
-                    .bind(now)
+                    .bind(out_ts)
                     .bind(from_id)
                     .execute(&mut *tx)
                     .await?;
                 sqlx::query("UPDATE fund_accounts SET current_balance = $1, updated_at = $2 WHERE id = $3")
                     .bind(new_to)
-                    .bind(now)
+                    .bind(in_ts)
                     .bind(to_id)
                     .execute(&mut *tx)
                     .await?;
@@ -464,7 +480,7 @@ impl DbPool {
                 .bind(&out_note)
                 .bind(&tx_date)
                 .bind(actor_id)
-                .bind(now)
+                .bind(out_ts)
                 .execute(&mut *tx)
                 .await?;
 
@@ -482,7 +498,7 @@ impl DbPool {
                 .bind(&in_note)
                 .bind(&tx_date)
                 .bind(actor_id)
-                .bind(now + chrono::Duration::milliseconds(1))
+                .bind(in_ts)
                 .execute(&mut *tx)
                 .await?;
 
@@ -569,9 +585,10 @@ impl DbPool {
                 } else {
                     cur_balance - req.amount
                 };
+                let tx_ts = next_fund_tx_ts_sqlite(&mut tx, fund_id, now).await?;
                 sqlx::query("UPDATE fund_accounts SET current_balance = ?, updated_at = ? WHERE id = ?")
                     .bind(next_balance)
-                    .bind(now)
+                    .bind(tx_ts)
                     .bind(fund_id)
                     .execute(&mut *tx)
                     .await?;
@@ -590,7 +607,7 @@ impl DbPool {
                 .bind(&note)
                 .bind(&tx_date)
                 .bind(actor_id)
-                .bind(now)
+                .bind(tx_ts)
                 .execute(&mut *tx)
                 .await?;
                 tx.commit().await?;
@@ -623,9 +640,10 @@ impl DbPool {
                 } else {
                     cur_balance - req.amount
                 };
+                let tx_ts = next_fund_tx_ts_pg(&mut tx, fund_id, now).await?;
                 sqlx::query("UPDATE fund_accounts SET current_balance = $1, updated_at = $2 WHERE id = $3")
                     .bind(next_balance)
-                    .bind(now)
+                    .bind(tx_ts)
                     .bind(fund_id)
                     .execute(&mut *tx)
                     .await?;
@@ -644,7 +662,7 @@ impl DbPool {
                 .bind(&note)
                 .bind(&tx_date)
                 .bind(actor_id)
-                .bind(now)
+                .bind(tx_ts)
                 .execute(&mut *tx)
                 .await?;
                 tx.commit().await?;
@@ -1755,6 +1773,7 @@ impl DbPool {
             time::resolve_period_dates(from_param, to_param, tz)?;
         let from_str = from_date.format("%Y-%m-%d").to_string();
         let to_str = to_date.format("%Y-%m-%d").to_string();
+        let to_month_end_str = month_end_date(to_date).format("%Y-%m-%d").to_string();
         let days_count = (to_date - from_date).num_days() + 1;
 
         let (paid_orders, cogs_by_order, refunded_orders, waste_rows, expenses_raw) = match self {
@@ -1815,7 +1834,7 @@ impl DbPool {
                      INNER JOIN expense_categories c ON c.id = e.category_id
                      WHERE e.expense_date <= ?",
                 )
-                .bind(&to_str)
+                .bind(&to_month_end_str)
                 .fetch_all(pool)
                 .await?;
 
@@ -1878,7 +1897,7 @@ impl DbPool {
                      INNER JOIN expense_categories c ON c.id = e.category_id
                      WHERE e.expense_date <= $1",
                 )
-                .bind(&to_str)
+                .bind(&to_month_end_str)
                 .fetch_all(pool)
                 .await?;
 
@@ -2133,6 +2152,58 @@ async fn next_expense_code_pg(
     Ok(format!("{}{:04}", prefix, next_seq))
 }
 
+fn month_end_date(date: NaiveDate) -> NaiveDate {
+    let (next_year, next_month) = if date.month() == 12 {
+        (date.year() + 1, 1)
+    } else {
+        (date.year(), date.month() + 1)
+    };
+    NaiveDate::from_ymd_opt(next_year, next_month, 1)
+        .and_then(|d| d.pred_opt())
+        .unwrap_or(date)
+}
+
+fn next_monotonic_ts(prev_max: Option<DateTime<Utc>>, candidate: DateTime<Utc>) -> DateTime<Utc> {
+    match prev_max {
+        Some(prev) if prev >= candidate => prev + chrono::Duration::milliseconds(1),
+        _ => candidate,
+    }
+}
+
+async fn next_fund_tx_ts_sqlite(
+    tx: &mut Transaction<'_, Sqlite>,
+    fund_account_id: &str,
+    candidate: DateTime<Utc>,
+) -> AppResult<DateTime<Utc>> {
+    let last_ts: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT created_at FROM financial_transactions
+         WHERE fund_account_id = ?
+         ORDER BY created_at DESC
+         LIMIT 1",
+    )
+    .bind(fund_account_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(next_monotonic_ts(last_ts, candidate))
+}
+
+async fn next_fund_tx_ts_pg(
+    tx: &mut Transaction<'_, Postgres>,
+    fund_account_id: &str,
+    candidate: DateTime<Utc>,
+) -> AppResult<DateTime<Utc>> {
+    let last_ts: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT created_at FROM financial_transactions
+         WHERE fund_account_id = $1
+         ORDER BY created_at DESC
+         LIMIT 1",
+    )
+    .bind(fund_account_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(next_monotonic_ts(last_ts, candidate))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn record_fund_flow_by_id_sqlite(
     tx: &mut Transaction<'_, Sqlite>,
@@ -2159,9 +2230,10 @@ async fn record_fund_flow_by_id_sqlite(
     } else {
         cur.saturating_sub(amount)
     };
+    let ts = next_fund_tx_ts_sqlite(tx, fund_account_id, now).await?;
     sqlx::query("UPDATE fund_accounts SET current_balance = ?, updated_at = ? WHERE id = ?")
         .bind(next)
-        .bind(now)
+        .bind(ts)
         .bind(fund_account_id)
         .execute(&mut **tx)
         .await?;
@@ -2182,7 +2254,7 @@ async fn record_fund_flow_by_id_sqlite(
     .bind(note)
     .bind(tx_date)
     .bind(created_by)
-    .bind(now)
+    .bind(ts)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -2215,9 +2287,10 @@ async fn record_fund_flow_by_id_pg(
     } else {
         cur.saturating_sub(amount)
     };
+    let ts = next_fund_tx_ts_pg(tx, fund_account_id, now).await?;
     sqlx::query("UPDATE fund_accounts SET current_balance = $1, updated_at = $2 WHERE id = $3")
         .bind(next)
-        .bind(now)
+        .bind(ts)
         .bind(fund_account_id)
         .execute(&mut **tx)
         .await?;
@@ -2238,7 +2311,7 @@ async fn record_fund_flow_by_id_pg(
     .bind(note)
     .bind(tx_date)
     .bind(created_by)
-    .bind(now)
+    .bind(ts)
     .execute(&mut **tx)
     .await?;
     Ok(())
