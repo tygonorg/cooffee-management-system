@@ -1,12 +1,20 @@
-# Hệ thống Quản lý Quán Cà Phê (Cafe Management System)
+# Hệ thống Quản lý Quán Cà Phê (Cafe Management System) — v1.0
 
-Nền tảng quản lý quán cà phê theo lộ trình cuốn chiếu **Phase 0 → Phase 6** (chi tiết tại [docs/CAFE_MANAGEMENT_PLAN.md](docs/CAFE_MANAGEMENT_PLAN.md)):
-- **Backend**: Rust (`Axum 0.8` + `SQLx 0.8` + `Tokio`), dual-driver **SQLite** & **PostgreSQL**, tự động chạy migration khi khởi động.
-- **Frontend**: React 19 + TypeScript + Vite 6 + **Tailwind CSS v4** (`@tailwindcss/vite`) + `react-router-dom` + `@tanstack/react-query` + `recharts` + `lucide-react`.
+Nền tảng quản lý quán cà phê hoàn chỉnh từ **Phase 0 → Phase 6** (chi tiết kế hoạch tại [docs/CAFE_MANAGEMENT_PLAN.md](docs/CAFE_MANAGEMENT_PLAN.md)):
+- **Backend**: Rust (`Axum 0.8` + `SQLx 0.8` + `Tokio`), dual-driver **SQLite (WAL)** & **PostgreSQL 16**, tự động chạy migrations khi khởi động, **graceful shutdown**, **rate limiting theo IP**, **security headers**, **SSE realtime**.
+- **Frontend**: React 19 + TypeScript + Vite 6 (code-splitting `React.lazy` + `manualChunks`, **0 chunk warnings**) + **Tailwind CSS v4** (`@tailwindcss/vite`) + `react-router-dom` + `@tanstack/react-query` + `recharts` + `lucide-react` + `qrcode` (SVG 100% offline LAN).
 - **Ngôn ngữ & Tiền tệ mặc định**: Tiếng Việt — **VNĐ (`₫`)** (toàn bộ tiền tệ lưu kiểu số nguyên `INTEGER` / `BIGINT`), múi giờ `Asia/Ho_Chi_Minh`.
 
-> **Trạng thái hiện tại:** Đã hoàn thành triển khai **Phase 0** (`92/92 PASS`), **Phase 1 — MVP Vận hành Quán** (`95/95 PASS`), **Phase 2 — Quầy Pha chế Realtime (KDS) & Quản lý Ca / Bàn giao PIN** (`80/80 PASS`), **Phase 3 — Quản lý Kho, Giá vốn WAC/BOM & Nhà cung cấp + Công nợ** (`76/76 PASS`), **Phase 4 — Khách hàng (CRM), Tích điểm & Hạng thành viên (Loyalty) & Khuyến mãi** (`68/68 PASS`, tổng **411/411 PASS**) và **Phase 5 — Tài chính Chuyên nghiệp (Sổ quỹ Đa tài khoản, Định phí/Biến phí, P&L & Điểm hòa vốn), Phân tích Chuyên sâu (Menu Engineering, 24h, CSV) & Nhân sự / Chấm công PIN** (đang chờ review & QA độc lập Phase 5).  
-> Xem tài liệu kỹ thuật tại [docs/PHASE_0_SUMMARY.md](docs/PHASE_0_SUMMARY.md), [docs/PHASE_1_SUMMARY.md](docs/PHASE_1_SUMMARY.md), [docs/PHASE_2_SUMMARY.md](docs/PHASE_2_SUMMARY.md), [docs/PHASE_3_SUMMARY.md](docs/PHASE_3_SUMMARY.md), [docs/PHASE_4_SUMMARY.md](docs/PHASE_4_SUMMARY.md) và [docs/PHASE_5_SUMMARY.md](docs/PHASE_5_SUMMARY.md).
+> **Phiên bản phát hành v1.0 (Phase 0 → Phase 6):**
+> - **Phase 0** — Nền tảng, Auth JWT/PIN & RBAC (`92/92 PASS`) · [PHASE_0_SUMMARY.md](docs/PHASE_0_SUMMARY.md)
+> - **Phase 1** — Menu, Bàn, POS, VietQR động, In bill 80mm/58mm & Cash Ledger (`95/95 PASS`) · [PHASE_1_SUMMARY.md](docs/PHASE_1_SUMMARY.md)
+> - **Phase 2** — Quầy Pha chế KDS Realtime (SSE) & Bàn giao ca 2 bên bằng PIN (`80/80 PASS`) · [PHASE_2_SUMMARY.md](docs/PHASE_2_SUMMARY.md)
+> - **Phase 3** — Kho Nguyên liệu, Giá vốn WAC/BOM & Nhà cung cấp / Công nợ (`76/76 PASS`) · [PHASE_3_SUMMARY.md](docs/PHASE_3_SUMMARY.md)
+> - **Phase 4** — Khách hàng CRM, Tích điểm / Hạng thành viên & Khuyến mãi (`68/68 PASS`) · [PHASE_4_SUMMARY.md](docs/PHASE_4_SUMMARY.md)
+> - **Phase 5** — Sổ quỹ Đa tài khoản, Chi phí, Báo cáo P&L / Điểm hòa vốn, Menu Engineering, CSV & Nhân sự / Chấm công PIN (`68/68 PASS`) · [PHASE_5_SUMMARY.md](docs/PHASE_5_SUMMARY.md)
+> - **Phase 6** — QR Order tự gọi món tại bàn (offline SVG QR), Sao lưu & Kiểm tra toàn vẹn DB (`VACUUM INTO` / `pg_dump` / Verify / Download), Rate Limiting, Security Headers, Graceful Shutdown, Nginx SSE & Code Splitting · [PHASE_6_SUMMARY.md](docs/PHASE_6_SUMMARY.md)
+>
+> Hướng dẫn triển khai thực tế tại quán & production: **[docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md)**.
 
 ## Cấu trúc thư mục
 
@@ -14,45 +22,38 @@ Nền tảng quản lý quán cà phê theo lộ trình cuốn chiếu **Phase 0
 dashboard/
 ├── docs/
 │   ├── CAFE_MANAGEMENT_PLAN.md  # Kế hoạch tổng thể v2 (Phase 0 -> 6)
-│   ├── PHASE_0_SUMMARY.md       # Tài liệu kỹ thuật & review Phase 0
-│   ├── PHASE_1_SUMMARY.md       # Tài liệu kỹ thuật & review Phase 1
-│   ├── PHASE_2_SUMMARY.md       # Tài liệu kỹ thuật & review Phase 2
-│   ├── PHASE_3_SUMMARY.md       # Tài liệu kỹ thuật & review Phase 3
-│   ├── PHASE_4_SUMMARY.md       # Tài liệu kỹ thuật & review Phase 4
-│   └── PHASE_5_SUMMARY.md       # Tài liệu kỹ thuật & review Phase 5
+│   ├── DEPLOYMENT_GUIDE.md      # Hướng dẫn triển khai LAN SQLite / Docker Postgres / Go-Live
+│   ├── PHASE_0_SUMMARY.md       # ... PHASE_5_SUMMARY.md
+│   └── PHASE_6_SUMMARY.md       # Tài liệu kỹ thuật Phase 6 (QR Order, Backup & Hardening)
 ├── backend/
 │   ├── Cargo.toml
 │   ├── Dockerfile
 │   ├── .env.example
 │   ├── migrations/
-│   │   ├── sqlite/              # Migration SQL song song cho SQLite (Phase 0–5)
-│   │   └── postgres/            # Migration SQL song song cho PostgreSQL (Phase 0–5)
+│   │   ├── sqlite/              # 8 migrations SQLite (Phase 0–6)
+│   │   └── postgres/            # 8 migrations PostgreSQL song song (Phase 0–6)
 │   └── src/
-│       ├── main.rs              # Entrypoint & HTTP server
-│       ├── config.rs            # HOST, PORT, DATABASE_URL, JWT_SECRET, STORE_TIMEZONE
-│       ├── error.rs             # Chuẩn hóa lỗi JSON (tiếng Việt)
-│       ├── auth/                # Argon2 password/PIN, JWT, AuthUser RBAC extractor
+│       ├── main.rs              # Startup, QR token backfill, graceful shutdown (SIGTERM/Ctrl+C)
+│       ├── config.rs            # DATABASE_URL, JWT_SECRET, AUTH_RATE_LIMIT_PER_MIN, BACKUP_DIR
+│       ├── auth/                # Argon2, JWT, RBAC extractor, sliding-window RateLimiter & headers
 │       ├── realtime/            # RealtimeHub (tokio::sync::broadcast) cho SSE
-│       ├── db/                  # DbPool (Sqlite | Postgres) + domain repositories
-│       ├── models/              # Struct domain & DTO theo module
-│       ├── routes/              # REST API & SSE endpoints (/api/...)
-│       └── tests.rs             # Integration tests trên SQLite (19/19 PASS)
+│       ├── db/                  # DbPool (Sqlite | Postgres) + domain repositories + backups
+│       ├── models/              # Struct domain & DTO (gồm qr_order & system)
+│       ├── routes/              # REST API, Public QR API, SSE & System/Backup endpoints
+│       └── tests.rs             # 24 integration tests (Phase 0–6)
 ├── frontend/
 │   ├── Dockerfile
-│   ├── nginx.conf               # Serve SPA + proxy /api -> backend:8080
+│   ├── nginx.conf               # Gzip, security headers, SSE /api/kds/stream (no buffering), SPA
+│   ├── vite.config.ts           # manualChunks (react-vendor, recharts, lucide, qrcode)
 │   └── src/
-│       ├── api/client.ts        # Fetch client & SSE stream URL helper
-│       ├── hooks/               # useRealtimeEvents (EventSource auto-reconnect)
-│       ├── contexts/AuthContext.tsx
-│       ├── components/          # ProtectedRoute, PosItemModal, PaymentModal, ThermalReceipt, ShiftZReportReceipt, RecipeBomModal
-│       ├── layouts/AdminLayout.tsx
-│       ├── pages/               # Login, Overview, POS, Tables, Menu, Orders, KDS, Shifts, Inventory, Suppliers, Customers, Finance, Hr, Users, Settings, AuditLogs
-│       ├── types/index.ts
-│       └── utils/format.ts      # formatVnd, formatQty, formatWac, VietQR & mệnh giá VNĐ helpers
-├── tests/phase0/                # Bộ kiểm thử QA độc lập Phase 0 (92 test cases)
-├── tests/phase1/                # Bộ kiểm thử QA độc lập Phase 1 (95 test cases)
-├── tests/phase2/                # Bộ kiểm thử QA độc lập Phase 2 (80 test cases)
-├── docker-compose.yml           # Full stack: Frontend + Backend + PostgreSQL
+│       ├── App.tsx              # React.lazy + Suspense + route công khai /order/:qrToken
+│       ├── api/client.ts        # Fetch client, public QR client, blob download & SSE URL
+│       ├── hooks/               # useRealtimeEvents (KDS, Ca & QR Order events)
+│       ├── components/          # ProtectedRoute, PaymentModal, ThermalReceipt, ShiftZReportReceipt, RecipeBomModal
+│       ├── pages/               # Overview, POS, Tables, QrOrder, Menu, Orders, KDS, Shifts, Inventory, Suppliers, Customers, Finance, Hr, Users, Settings, AuditLogs
+│       └── utils/format.ts
+├── tests/phase0..phase5/        # 6 bộ kiểm thử QA độc lập (479 test cases)
+├── docker-compose.yml           # Full stack: Frontend + Backend + PostgreSQL + Backup volume
 ├── docker-compose.sqlite.yml    # Full stack: Frontend + Backend + SQLite volume
 └── Makefile
 ```
@@ -60,23 +61,23 @@ dashboard/
 ## 1. Tài khoản Demo & Dữ liệu mẫu (khi `SEED_DEMO_DATA=true`)
 
 Khi khởi động trên database trống, backend tự động seed (idempotent):
-- 4 tài khoản mẫu (`admin`, `manager`, `cashier`, `barista`) & cấu hình quán tiếng Việt (`Cà Phê Mộc — Flagship`).
-- Thực đơn quán cà phê: 5 danh mục, 15 món đặc trưng Việt Nam, Size `S`/`M`/`L`, 3 nhóm tùy chọn (`Mức đường`, `Mức đá`, `Topping`).
-- Sơ đồ bàn: 3 khu vực (`Tầng 1`, `Tầng 2`, `Sân vườn`) và 12 bàn.
-- Kho, Nhà cung cấp & BOM (Phase 3): 3 Nhà cung cấp mẫu (có sẵn VietQR), 12 nguyên liệu thiết yếu có quy đổi đơn vị & WAC thực tế, công thức BOM cho 6 món chủ lực (`CF02`, `CF03`, `ES01` + `Double`, `ES04`, `TR01`, `MC01`).
-- Khách hàng & Khuyến mãi (Phase 4): 4 khách hàng mẫu (`member`, `silver`, `gold`), Voucher `CHAOBAN15`, Happy Hour `Giờ Vàng Chiều 14h–17h`, và Combo `Combo Sáng Cà Phê + Croissant` (`CF02` + `BK01`).
-- Tài chính & Nhân sự (Phase 5): 4 tài khoản quỹ (`CASH_DRAWER`, `MAIN_CASH`, `BANK_ACCOUNT`, `EWALLET_DELIVERY`), 8 danh mục chi phí Định phí/Biến phí, và 4 hồ sơ lương mẫu `staff_profiles`.
+- 4 tài khoản mẫu (`admin`, `manager`, `cashier`, `barista`) & cấu hình quán (`Cà Phê Mộc — Flagship`).
+- Thực đơn: 5 danh mục, 15 món Việt Nam, Size `S`/`M`/`L`, 3 nhóm tùy chọn (`Mức đường`, `Mức đá`, `Topping`).
+- Sơ đồ bàn: 3 khu vực (`Tầng 1`, `Tầng 2`, `Sân vườn`), 12 bàn (tự động cấp `qr_token` riêng).
+- Kho, NCC & BOM: 3 NCC (có VietQR), 12 nguyên liệu WAC, công thức BOM cho 6 món chủ lực.
+- CRM & Khuyến mãi: 4 khách hàng (`member`/`silver`/`gold`), Voucher `CHAOBAN15`, Happy Hour `14h–17h`, Combo sáng.
+- Tài chính & Nhân sự: 4 tài khoản quỹ (`CASH_DRAWER`, `MAIN_CASH`, `BANK_ACCOUNT`, `EWALLET_DELIVERY`), 8 danh mục Định phí/Biến phí, 4 hồ sơ lương `staff_profiles`.
 
-| Vai trò | Username | Mật khẩu | Mã PIN | Quyền hạn chính (Phase 0 – Phase 3) |
+| Vai trò | Username | Mật khẩu | Mã PIN | Quyền hạn chính |
 | --- | --- | --- | --- | --- |
-| Chủ quán (`admin`) | `admin` | `admin123` | `1111` | Toàn quyền: cài đặt quán & VietQR, nhân sự, nhật ký, thực đơn, bàn, POS, hoàn tiền, sổ két, KDS, ca/PIN, kho/WAC/BOM, NCC & công nợ |
-| Quản lý ca (`manager`) | `manager` | `manager123` | `2222` | Quản lý thực đơn/bàn/POS/hoàn tiền, nhân sự (trừ Admin), KDS, ca/thu chi lẻ/chốt ca PIN, kho/nhập hàng/kiểm kho/BOM, NCC & trả nợ |
-| Thu ngân (`cashier`) | `cashier` | `cashier123` | `3333` | Bán hàng POS, quản lý bàn (chuyển/ghép/tách), KDS (`ready → served`), mở/thu chi lẻ/đóng ca, xem cảnh báo tồn thấp |
-| Pha chế (`barista`) | `barista` | `barista123` | `4444` | Màn hình KDS realtime (`pending → preparing → ready → served`), báo hết món nhanh (`86 item`), xem nguyên liệu/cảnh báo tồn thấp |
+| Chủ quán (`admin`) | `admin` | `admin123` | `1111` | Toàn quyền hệ thống, cài đặt quán & **sao lưu/verify/tải DB** |
+| Quản lý ca (`manager`) | `manager` | `manager123` | `2222` | Vận hành, thực đơn, bàn & đổi mã QR, kho/NCC, tài chính P&L, báo cáo, nhân sự |
+| Thu ngân (`cashier`) | `cashier` | `cashier123` | `3333` | POS, **duyệt QR Order**, bàn, KDS (`ready → served`), mở/đóng ca |
+| Pha chế (`barista`) | `barista` | `barista123` | `4444` | Màn hình KDS realtime, báo hết món nhanh (`86 item`), xem tồn thấp |
 
-> **Lưu ý production:** Đặt `SEED_DEMO_DATA=false` và thay `JWT_SECRET` bằng chuỗi ngẫu nhiên mạnh (≥ 32 ký tự) trước khi triển khai thật.
+> **Cảnh báo Production:** Đặt `SEED_DEMO_DATA=false`, đổi `JWT_SECRET` ≥ 32 ký tự, đổi mật khẩu/PIN mặc định và đặt `AUTH_RATE_LIMIT_PER_MIN=60`. Xem thêm [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md).
 
-## 2. Chạy Dev Local (mặc định dùng SQLite)
+## 2. Chạy Dev Local (mặc định SQLite)
 
 **Terminal 1 — Backend (port `8080`):**
 ```bash
@@ -91,56 +92,42 @@ npm install
 npm run dev
 ```
 
-Mở trình duyệt tại `http://localhost:5173`.
+Mở `http://localhost:5173`. Trang gọi món QR công khai có dạng `http://localhost:5173/order/<qr_token>` (lấy từ nút **QR** trong trang `/tables`).
 
-## 3. Chuyển sang PostgreSQL
-
-Đổi `DATABASE_URL` trong `backend/.env` (hoặc biến môi trường):
-
-```env
-DATABASE_URL=postgres://cafe:cafe@localhost:5432/cafe_management
-```
-
-Backend tự động dùng driver `postgres` và chạy migrations trong `backend/migrations/postgres/`.
-
-## 4. Chạy bằng Docker
+## 3. Chạy Production với Docker Compose
 
 ```bash
-# Full stack với PostgreSQL
-docker compose up --build
+# Full stack với PostgreSQL (kèm healthcheck, rate limit 60 req/phút, Nginx SSE & backups volume)
+docker compose up -d --build
 
-# Full stack với SQLite
-docker compose -f docker-compose.sqlite.yml up --build
+# Full stack gọn nhẹ với SQLite (cho 1 quán LAN nội bộ)
+docker compose -f docker-compose.sqlite.yml up -d --build
 ```
 
-## 5. Kiểm thử & Build
+## 4. Kiểm thử & Build
 
 ```bash
-# Backend tests (SQLite in-memory)
+# Backend unit & integration tests (Phase 0–6: 24/24 PASS)
 cd backend && cargo build && cargo test
 
-# Hồi quy Phase 0 (92), Phase 1 (95), Phase 2 (80), Phase 3 (76) & Phase 4 (68) = 411/411
+# Hồi quy toàn bộ 6 bộ black-box Phase 0–5 (479/479 PASS)
 python3 -B tests/phase0/run_all.py
 python3 -B tests/phase1/run_all.py
 python3 -B tests/phase2/run_all.py
 python3 -B tests/phase3/run_all.py
 python3 -B tests/phase4/run_all.py
+python3 -B tests/phase5/run_all.py
 
-# Frontend type-check & build
+# Frontend type-check & production build (code splitting, 0 chunk warnings)
 cd frontend && npm run build
 ```
 
-## 6. Nhóm API Endpoints Chính
+## 5. Nhóm API Endpoints Đầy đủ (Phase 0 → Phase 6)
 
 - **Phase 0 (Auth, RBAC, Settings, Audit):** `/api/health`, `/api/auth/{login,pin-login,me}`, `/api/users*`, `/api/settings`, `/api/audit-logs`, `/api/dashboard/overview`
-- **Phase 1 (Menu & Modifiers):** `/api/menu/pos`, `/api/categories*`, `/api/products*`, `/api/products/{id}/status`, `/api/modifier-groups*`
-- **Phase 1 (Zones & Tables):** `/api/zones*`, `/api/tables*`, `/api/tables/{id}/{status,transfer,merge}`
-- **Phase 1 (POS Orders, Cash Ledger & Dashboard):** `/api/orders*`, `/api/orders/{id}/{items,split,pay,cancel,refund}`, `/api/cash-ledger`, `/api/dashboard/sales-summary`
-- **Phase 2 (Realtime Barista KDS via SSE):** `/api/kds/stream` (`Authorization: Bearer` hoặc `?token=`), `/api/kds/queue`, `/api/kds/items/{item_id}/status`, `/api/kds/orders/{order_id}/status`
-- **Phase 2 (Shifts, Cash Movements & PIN Handover):** `/api/shifts`, `/api/shifts/current`, `/api/shifts/open`, `/api/shifts/current/movements`, `/api/shifts/current/close`, `/api/shifts/{id}`
-- **Phase 3 (Suppliers, Purchase Orders & Payables):** `/api/suppliers*`, `/api/suppliers/payables-summary`, `/api/suppliers/{id}/ingredients`, `/api/purchase-orders*`, `/api/purchase-orders/{id}/{receive,cancel,payments}`
-- **Phase 3 (Inventory, Waste, Stocktakes, BOM & Cost Analysis):** `/api/ingredients*`, `/api/inventory/{waste,transactions,alerts}`, `/api/stocktakes*`, `/api/products/{id}/recipes`, `/api/recipes/cost-analysis`
-- **Phase 4 (CRM, Loyalty & Promotions):** `/api/customers*`, `/api/customers/lookup?phone=...`, `/api/customers/{id}/adjust-points`, `/api/promotions*`, `/api/promotions/evaluate`
-- **Phase 5 (Finance, Reports, CSV & HR):** `/api/finance/{fund-accounts,fund-accounts/transfer,transactions,transactions/manual,expense-categories,expenses,pnl}`, `/api/reports/{menu-engineering,hourly-sales,staff-performance,export.csv}`, `/api/hr/{staff-profiles,schedules,attendance,attendance/clock-in,attendance/clock-out,payroll-summary}`
-
-Chi tiết hợp đồng API, bảng DB và checklist review xem tại [docs/PHASE_0_SUMMARY.md](docs/PHASE_0_SUMMARY.md), [docs/PHASE_1_SUMMARY.md](docs/PHASE_1_SUMMARY.md), [docs/PHASE_2_SUMMARY.md](docs/PHASE_2_SUMMARY.md), [docs/PHASE_3_SUMMARY.md](docs/PHASE_3_SUMMARY.md), [docs/PHASE_4_SUMMARY.md](docs/PHASE_4_SUMMARY.md) và [docs/PHASE_5_SUMMARY.md](docs/PHASE_5_SUMMARY.md).
+- **Phase 1 (Menu, Tables, POS & Cash Ledger):** `/api/menu/pos`, `/api/categories*`, `/api/products*`, `/api/modifier-groups*`, `/api/zones*`, `/api/tables*`, `/api/orders*`, `/api/cash-ledger`, `/api/dashboard/sales-summary`
+- **Phase 2 (Realtime Barista KDS & Shifts):** `/api/kds/{stream,queue,items/*/status,orders/*/status}`, `/api/shifts*`
+- **Phase 3 (Suppliers, Inventory, WAC & BOM):** `/api/suppliers*`, `/api/purchase-orders*`, `/api/ingredients*`, `/api/inventory/{waste,transactions,alerts}`, `/api/stocktakes*`, `/api/products/{id}/recipes`, `/api/recipes/cost-analysis`
+- **Phase 4 (CRM, Loyalty & Promotions):** `/api/customers*`, `/api/customers/lookup`, `/api/promotions*`, `/api/promotions/evaluate`
+- **Phase 5 (Finance, Reports, CSV & HR):** `/api/finance/{fund-accounts,fund-accounts/transfer,transactions,transactions/manual,expense-categories,expenses,pnl}`, `/api/reports/{menu-engineering,hourly-sales,staff-performance,export.csv}`, `/api/hr/{staff-profiles,schedules,attendance,payroll-summary}`
+- **Phase 6 (QR Order & System Backup — Admin):** `/api/tables/{id}/qr-token/rotate`, `/api/public/qr/{qr_token}/{menu,orders,requests/*}`, `/api/qr-orders*`, `/api/system/{info,backups,backups/*/verify,backups/*/download}`

@@ -264,6 +264,7 @@ export interface CafeTable {
   status: TableStatus;
   sort_order: number;
   is_active: boolean;
+  qr_token?: string | null;
   active_order_id: string | null;
   active_invoice_number: string | null;
   active_order_count: number;
@@ -1502,4 +1503,173 @@ export interface PayrollSummaryResponse {
   total_worked_hours: number;
   total_estimated_payroll: number;
   items: PayrollSummaryItem[];
+}
+
+// Phase 6: QR Order & Production Hardening
+export interface PublicStoreInfo {
+  store_name: string;
+  address: string;
+  phone: string;
+}
+
+export interface PublicTableInfo {
+  id: string;
+  name: string;
+  zone_name: string;
+  capacity: number;
+}
+
+export interface PublicCategoryInfo {
+  id: string;
+  name: string;
+  description: string;
+  sort_order: number;
+}
+
+export interface PublicVariantInfo {
+  id: string;
+  name: string;
+  price_adjustment: number;
+  is_default: boolean;
+  sort_order: number;
+}
+
+export interface PublicModifierOptionInfo {
+  id: string;
+  name: string;
+  price_adjustment: number;
+  sort_order: number;
+}
+
+export interface PublicModifierGroupInfo {
+  id: string;
+  name: string;
+  selection_type: 'single' | 'multiple' | string;
+  is_required: boolean;
+  sort_order: number;
+  options: PublicModifierOptionInfo[];
+}
+
+export interface PublicProductInfo {
+  id: string;
+  category_id: string;
+  category_name: string;
+  name: string;
+  description: string;
+  base_price: number;
+  image_url: string;
+  sort_order: number;
+  variants: PublicVariantInfo[];
+  modifier_group_ids: string[];
+}
+
+export interface PublicQrMenuResponse {
+  store: PublicStoreInfo;
+  table: PublicTableInfo;
+  categories: PublicCategoryInfo[];
+  products: PublicProductInfo[];
+  modifier_groups: PublicModifierGroupInfo[];
+}
+
+export interface QrOrderModifierSnapshot {
+  modifier_option_id: string;
+  group_name: string;
+  option_name: string;
+  price_adjustment: number;
+}
+
+export interface QrOrderItemSnapshot {
+  product_id: string;
+  variant_id: string | null;
+  product_name: string;
+  variant_name: string;
+  modifier_option_ids: string[];
+  modifiers: QrOrderModifierSnapshot[];
+  unit_price: number;
+  quantity: number;
+  line_total: number;
+  notes: string;
+}
+
+export type QrOrderStatus = 'pending' | 'approved' | 'rejected';
+
+export interface QrOrderRequestView {
+  id: string;
+  request_code: string;
+  table_id: string;
+  table_name: string;
+  zone_name: string;
+  customer_name: string;
+  customer_phone: string;
+  notes: string;
+  status: QrOrderStatus;
+  items: QrOrderItemSnapshot[];
+  estimated_total: number;
+  approved_order_id: string | null;
+  approved_invoice_number: string | null;
+  approved_order_status: string | null;
+  reviewed_by: string | null;
+  reviewed_by_name: string | null;
+  reviewed_at: string | null;
+  reject_reason: string;
+  created_at: string;
+}
+
+export interface PublicQrOrderStatusResponse {
+  id: string;
+  request_code: string;
+  table_name: string;
+  zone_name: string;
+  status: QrOrderStatus;
+  customer_name: string;
+  customer_phone: string;
+  notes: string;
+  items: QrOrderItemSnapshot[];
+  estimated_total: number;
+  invoice_number: string | null;
+  approved_order_status: string | null;
+  reject_reason: string;
+  reviewed_at: string | null;
+  created_at: string;
+}
+
+export interface ApproveQrOrderResponse {
+  request: QrOrderRequestView;
+  order: OrderDetail;
+  created_new_order: boolean;
+}
+
+export interface SystemInfoResponse {
+  app_name: string;
+  version: string;
+  db_driver: string;
+  timezone: string;
+  auth_rate_limit_per_min: number;
+  backup_dir: string;
+  total_backups: number;
+  security_headers_enabled: boolean;
+}
+
+export interface BackupRecordView {
+  id: string;
+  filename: string;
+  driver: string;
+  size_bytes: number;
+  created_by: string | null;
+  created_by_name: string | null;
+  note: string;
+  file_exists: boolean;
+  created_at: string;
+}
+
+export interface BackupVerifyResponse {
+  id: string;
+  filename: string;
+  driver: string;
+  ok: boolean;
+  file_exists: boolean;
+  size_bytes: number;
+  table_count: number;
+  integrity_message: string;
+  checked_at: string;
 }

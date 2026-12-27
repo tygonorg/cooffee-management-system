@@ -9,9 +9,14 @@ import {
   CheckCircle2,
   AlertCircle,
   Award,
+  Database,
+  ShieldCheck,
+  Download,
+  Trash2,
+  RefreshCw,
 } from 'lucide-react';
 import { api } from '../api/client';
-import type { UpdateStoreSettingsPayload } from '../types';
+import type { BackupVerifyResponse, UpdateStoreSettingsPayload } from '../types';
 import {
   VIETQR_BANKS,
   buildVietQrPreviewUrl,
@@ -44,6 +49,87 @@ export function SettingsPage() {
   });
   const [qrFailed, setQrFailed] = useState(false);
   const [message, setMessage] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+
+  // Phase 6: System info & DB Backup state (admin ONLY)
+  const [backupNote, setBackupNote] = useState('');
+  const [backupMsg, setBackupMsg] = useState<{ kind: 'success' | 'error'; text: string } | null>(
+    null,
+  );
+  const [verifyMap, setVerifyMap] = useState<Record<string, BackupVerifyResponse>>({});
+
+  const { data: systemInfo, refetch: refetchSystemInfo } = useQuery({
+    queryKey: ['system-info'],
+    queryFn: api.getSystemInfo,
+  });
+
+  const { data: backups = [], refetch: refetchBackups } = useQuery({
+    queryKey: ['system-backups'],
+    queryFn: api.listBackups,
+  });
+
+  const createBackupMut = useMutation({
+    mutationFn: () => api.createBackup(backupNote),
+    onSuccess: (created) => {
+      setBackupNote('');
+      setBackupMsg({
+        kind: 'success',
+        text: `Đã tạo bản sao lưu ${created.filename} (${(created.size_bytes / 1024).toFixed(1)} KB).`,
+      });
+      void refetchBackups();
+      void refetchSystemInfo();
+      void queryClient.invalidateQueries({ queryKey: ['audit-logs'] });
+    },
+    onError: (err) => {
+      setBackupMsg({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Tạo bản sao lưu thất bại.',
+      });
+    },
+  });
+
+  const verifyBackupMut = useMutation({
+    mutationFn: (id: string) => api.verifyBackup(id),
+    onSuccess: (res) => {
+      setVerifyMap((prev) => ({ ...prev, [res.id]: res }));
+      setBackupMsg({
+        kind: res.ok ? 'success' : 'error',
+        text: `${res.filename}: ${res.integrity_message}`,
+      });
+    },
+    onError: (err) => {
+      setBackupMsg({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Kiểm tra toàn vẹn thất bại.',
+      });
+    },
+  });
+
+  const deleteBackupMut = useMutation({
+    mutationFn: (id: string) => api.deleteBackup(id),
+    onSuccess: () => {
+      setBackupMsg({ kind: 'success', text: 'Đã xóa bản sao lưu.' });
+      void refetchBackups();
+      void refetchSystemInfo();
+      void queryClient.invalidateQueries({ queryKey: ['audit-logs'] });
+    },
+    onError: (err) => {
+      setBackupMsg({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Xóa bản sao lưu thất bại.',
+      });
+    },
+  });
+
+  const handleDownloadBackup = async (id: string, filename: string) => {
+    try {
+      await api.downloadBackup(id, filename);
+    } catch (err) {
+      setBackupMsg({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Tải file sao lưu thất bại.',
+      });
+    }
+  };
 
   useEffect(() => {
     if (settings) {
@@ -129,6 +215,7 @@ export function SettingsPage() {
   const sampleTotal = sampleSubtotal + sampleVat;
 
   return (
+    <div className="space-y-8">
     <form onSubmit={handleSubmit} className="grid grid-cols-1 gap-6 xl:grid-cols-12">
       {/* Left Form */}
       <div className="space-y-6 xl:col-span-7">
@@ -582,5 +669,230 @@ export function SettingsPage() {
         </div>
       </div>
     </form>
+
+    {/* Phase 6: System Status, Security Hardening & Database Backups (Admin ONLY) */}
+    <section className="space-y-5 rounded-3xl border border-cream-200 bg-white p-6 shadow-xs">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-espresso-900 text-roast-400">
+            <Database className="h-5 w-5" />
+          </div>
+          <div>
+            <h2 className="text-lg font-extrabold text-espresso-950">
+              Sao lưu Database &amp; Bảo mật Production
+            </h2>
+            <p className="text-xs text-espresso-500">
+              Chỉ tài khoản Chủ quán (Admin). Tạo bản sao lưu nóng an toàn (SQLite VACUUM INTO / PostgreSQL pg_dump), kiểm tra toàn vẹn &amp; tải về.
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            void refetchSystemInfo();
+            void refetchBackups();
+          }}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-cream-300 bg-cream-50 px-3 py-2 text-xs font-bold text-espresso-700 hover:bg-cream-100"
+        >
+          <RefreshCw className="h-3.5 w-3.5" />
+          Làm mới
+        </button>
+      </div>
+
+      {systemInfo && (
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+          <div className="rounded-2xl border border-cream-200 bg-cream-50/70 p-3.5">
+            <p className="text-[11px] font-semibold text-espresso-500">DB Driver</p>
+            <p className="mt-1 text-base font-extrabold uppercase text-espresso-950">
+              {systemInfo.db_driver}
+            </p>
+          </div>
+          <div className="rounded-2xl border border-cream-200 bg-cream-50/70 p-3.5">
+            <p className="text-[11px] font-semibold text-espresso-500">Phiên bản</p>
+            <p className="mt-1 text-base font-extrabold text-espresso-950 tabular-nums">
+              v{systemInfo.version}
+            </p>
+          </div>
+          <div className="rounded-2xl border border-cream-200 bg-cream-50/70 p-3.5">
+            <p className="text-[11px] font-semibold text-espresso-500">Rate Limit (Auth/QR)</p>
+            <p className="mt-1 text-base font-extrabold text-espresso-950 tabular-nums">
+              {systemInfo.auth_rate_limit_per_min > 0
+                ? `${systemInfo.auth_rate_limit_per_min} req/phút`
+                : 'Tắt (Dev)'}
+            </p>
+          </div>
+          <div className="rounded-2xl border border-cream-200 bg-cream-50/70 p-3.5">
+            <p className="text-[11px] font-semibold text-espresso-500">Security Headers</p>
+            <p className="mt-1 inline-flex items-center gap-1 text-sm font-extrabold text-emerald-700">
+              <ShieldCheck className="h-4 w-4" />
+              {systemInfo.security_headers_enabled ? 'Đang bật' : 'Tắt'}
+            </p>
+          </div>
+          <div className="col-span-2 rounded-2xl border border-cream-200 bg-cream-50/70 p-3.5 lg:col-span-1">
+            <p className="text-[11px] font-semibold text-espresso-500">Tổng bản sao lưu</p>
+            <p className="mt-1 text-base font-extrabold text-roast-700 tabular-nums">
+              {systemInfo.total_backups} file
+            </p>
+          </div>
+        </div>
+      )}
+
+      {systemInfo && (
+        <p className="text-[11px] text-espresso-500">
+          Thư mục lưu trữ: <span className="font-mono font-semibold text-espresso-700">{systemInfo.backup_dir}</span>
+        </p>
+      )}
+
+      {backupMsg && (
+        <div
+          className={`flex items-center gap-2 rounded-2xl border px-4 py-3 text-xs font-semibold ${
+            backupMsg.kind === 'success'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              : 'border-rose-200 bg-rose-50 text-rose-800'
+          }`}
+        >
+          {backupMsg.kind === 'success' ? (
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+          ) : (
+            <AlertCircle className="h-4 w-4 shrink-0" />
+          )}
+          <span>{backupMsg.text}</span>
+        </div>
+      )}
+
+      <div className="flex flex-col gap-2.5 sm:flex-row">
+        <input
+          type="text"
+          maxLength={200}
+          value={backupNote}
+          onChange={(e) => setBackupNote(e.target.value)}
+          placeholder="Ghi chú bản sao lưu (VD: Trước khi cập nhật thực đơn cuối năm)…"
+          className="flex-1 rounded-xl border border-cream-300 px-3.5 py-2.5 text-sm outline-none focus:border-roast-500"
+        />
+        <button
+          type="button"
+          disabled={createBackupMut.isPending}
+          onClick={() => createBackupMut.mutate()}
+          className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-espresso-900 px-5 py-2.5 text-sm font-bold text-cream-50 hover:bg-espresso-800 disabled:opacity-50"
+        >
+          {createBackupMut.isPending ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <Database className="h-4 w-4" />
+          )}
+          Tạo bản sao lưu mới
+        </button>
+      </div>
+
+      {backups.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-cream-300 bg-cream-50/40 py-10 text-center text-xs text-espresso-500">
+          Chưa có bản sao lưu nào. Hãy nhấn &ldquo;Tạo bản sao lưu mới&rdquo; để bảo vệ dữ liệu quán.
+        </div>
+      ) : (
+        <div className="overflow-x-auto rounded-2xl border border-cream-200">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-cream-200 bg-cream-50 text-[11px] font-bold uppercase text-espresso-600">
+              <tr>
+                <th className="px-4 py-3">Tên file</th>
+                <th className="px-3 py-3">Driver</th>
+                <th className="px-3 py-3 text-right">Dung lượng</th>
+                <th className="px-3 py-3">Ghi chú</th>
+                <th className="px-3 py-3">Thời gian</th>
+                <th className="px-4 py-3 text-right">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-cream-100">
+              {backups.map((b) => {
+                const v = verifyMap[b.id];
+                return (
+                  <tr key={b.id} className="hover:bg-cream-50/50">
+                    <td className="px-4 py-3">
+                      <p className="font-mono font-bold text-espresso-900">{b.filename}</p>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            b.file_exists
+                              ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
+                              : 'bg-rose-50 text-rose-700 ring-1 ring-rose-200'
+                          }`}
+                        >
+                          {b.file_exists ? 'Sẵn sàng trên đĩa' : 'Thiếu file'}
+                        </span>
+                        {v && (
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                              v.ok
+                                ? 'bg-sky-50 text-sky-800 ring-1 ring-sky-200'
+                                : 'bg-rose-50 text-rose-800 ring-1 ring-rose-200'
+                            }`}
+                          >
+                            {v.ok ? `Verify OK · ${v.table_count} bảng` : 'Verify LỖI'}
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-3 py-3">
+                      <span className="rounded-lg bg-cream-100 px-2 py-0.5 font-bold uppercase text-espresso-700">
+                        {b.driver}
+                      </span>
+                    </td>
+                    <td className="px-3 py-3 text-right font-semibold tabular-nums text-espresso-800">
+                      {b.size_bytes >= 1024 * 1024
+                        ? `${(b.size_bytes / (1024 * 1024)).toFixed(2)} MB`
+                        : `${(b.size_bytes / 1024).toFixed(1)} KB`}
+                    </td>
+                    <td className="max-w-[200px] truncate px-3 py-3 text-espresso-600">
+                      {b.note || '—'}
+                    </td>
+                    <td className="px-3 py-3 text-espresso-600 whitespace-nowrap">
+                      {formatDateTimeVN(b.created_at, form.timezone)}
+                      {b.created_by_name && (
+                        <p className="text-[10px] text-espresso-400">bởi {b.created_by_name}</p>
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          disabled={verifyBackupMut.isPending}
+                          onClick={() => verifyBackupMut.mutate(b.id)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-[11px] font-bold text-sky-800 hover:bg-sky-100"
+                        >
+                          <ShieldCheck className="h-3.5 w-3.5" />
+                          Verify
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!b.file_exists}
+                          onClick={() => void handleDownloadBackup(b.id, b.filename)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-cream-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-espresso-800 hover:bg-cream-50 disabled:opacity-40"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          Tải về
+                        </button>
+                        <button
+                          type="button"
+                          disabled={deleteBackupMut.isPending}
+                          onClick={() => {
+                            if (window.confirm(`Xóa vĩnh viễn bản sao lưu ${b.filename}?`)) {
+                              deleteBackupMut.mutate(b.id);
+                            }
+                          }}
+                          className="rounded-lg border border-rose-200 bg-rose-50 p-1.5 text-rose-700 hover:bg-rose-100"
+                          title="Xóa bản sao lưu"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+    </div>
   );
 }

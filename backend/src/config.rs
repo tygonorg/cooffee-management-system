@@ -3,6 +3,7 @@ use std::env;
 pub const APP_NAME: &str = "Cafe Management System";
 pub const DEFAULT_JWT_SECRET: &str = "cafe-dev-jwt-secret-change-in-production-32chars";
 pub const DEFAULT_STORE_TIMEZONE: &str = "Asia/Ho_Chi_Minh";
+pub const DEFAULT_BACKUP_DIR: &str = "./data/backups";
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -15,6 +16,8 @@ pub struct Config {
     pub jwt_secret_is_default: bool,
     pub jwt_expires_hours: i64,
     pub store_timezone: String,
+    pub auth_rate_limit_per_min: u32,
+    pub backup_dir: String,
 }
 
 impl Config {
@@ -49,6 +52,17 @@ impl Config {
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| DEFAULT_STORE_TIMEZONE.to_string());
 
+        let auth_rate_limit_per_min = env::var("AUTH_RATE_LIMIT_PER_MIN")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+
+        let backup_dir = env::var("BACKUP_DIR")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| DEFAULT_BACKUP_DIR.to_string());
+
         Self {
             host,
             port,
@@ -59,6 +73,8 @@ impl Config {
             jwt_secret_is_default,
             jwt_expires_hours,
             store_timezone,
+            auth_rate_limit_per_min,
+            backup_dir,
         }
     }
 
@@ -74,6 +90,8 @@ impl Config {
             jwt_secret_is_default: false,
             jwt_expires_hours: 12,
             store_timezone: DEFAULT_STORE_TIMEZONE.to_string(),
+            auth_rate_limit_per_min: 0,
+            backup_dir: DEFAULT_BACKUP_DIR.to_string(),
         }
     }
 

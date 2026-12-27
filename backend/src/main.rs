@@ -9,6 +9,8 @@ mod routes;
 #[cfg(test)]
 mod tests;
 
+use std::net::SocketAddr;
+
 use tokio::net::TcpListener;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
@@ -43,11 +45,55 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         db.seed_demo_data_if_empty(&cfg.store_timezone).await?;
     }
 
+    let assigned_qr = db.ensure_all_tables_have_qr_tokens().await?;
+    if assigned_qr > 0 {
+        tracing::info!(count = assigned_qr, "Đã tự động sinh mã qr_token cho các bàn còn thiếu");
+    }
+
+    tracing::info!(
+        rate_limit_per_min = cfg.auth_rate_limit_per_min,
+        backup_dir = %cfg.backup_dir,
+        "Đã nạp cấu hình Production Hardening"
+    );
+
     let app = routes::create_router(db, cfg.clone());
     let listener = TcpListener::bind(cfg.addr()).await?;
 
     tracing::info!("Cafe Management API đang lắng nghe tại http://{}", cfg.addr());
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
 
+    tracing::info!("Cafe Management API đã tắt an toàn.");
     Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut signal) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            signal.recv().await;
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {
+            tracing::info!("Nhận tín hiệu Ctrl+C, bắt đầu graceful shutdown...");
+        }
+        _ = terminate => {
+            tracing::info!("Nhận tín hiệu SIGTERM, bắt đầu graceful shutdown...");
+        }
+    }
 }

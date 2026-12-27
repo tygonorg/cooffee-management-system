@@ -59,6 +59,7 @@ pub struct CafeTableRow {
     pub status: String,
     pub sort_order: i32,
     pub is_active: bool,
+    pub qr_token: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -73,6 +74,7 @@ pub struct CafeTableWithOrder {
     pub status: String,
     pub sort_order: i32,
     pub is_active: bool,
+    pub qr_token: Option<String>,
     pub active_order_id: Option<String>,
     pub active_invoice_number: Option<String>,
     pub active_order_count: i64,

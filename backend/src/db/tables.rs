@@ -10,7 +10,8 @@ use crate::{
     models::{
         CafeTableRow, CafeTableWithOrder, CreateTableRequest, CreateZoneRequest, ListTablesQuery,
         MergeTablesRequest, TableMergeResponse, TableTransferResponse, TransferTableRequest,
-        UpdateTableRequest, UpdateZoneRequest, Zone, compute_order_totals, validate_table_status,
+        UpdateTableRequest, UpdateZoneRequest, Zone, compute_order_totals, generate_qr_token,
+        validate_table_status,
     },
 };
 
@@ -294,7 +295,7 @@ impl DbPool {
         let (rows, active_orders) = match self {
             Self::Sqlite(pool) => {
                 let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
-                    "SELECT t.id, t.zone_id, z.name AS zone_name, t.name, t.capacity, t.status, t.sort_order, t.is_active, t.created_at, t.updated_at
+                    "SELECT t.id, t.zone_id, z.name AS zone_name, t.name, t.capacity, t.status, t.sort_order, t.is_active, t.qr_token, t.created_at, t.updated_at
                      FROM cafe_tables t
                      INNER JOIN zones z ON z.id = t.zone_id
                      WHERE 1=1",
@@ -323,7 +324,7 @@ impl DbPool {
             }
             Self::Postgres(pool) => {
                 let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
-                    "SELECT t.id, t.zone_id, z.name AS zone_name, t.name, t.capacity, t.status, t.sort_order, t.is_active, t.created_at, t.updated_at
+                    "SELECT t.id, t.zone_id, z.name AS zone_name, t.name, t.capacity, t.status, t.sort_order, t.is_active, t.qr_token, t.created_at, t.updated_at
                      FROM cafe_tables t
                      INNER JOIN zones z ON z.id = t.zone_id
                      WHERE 1=1",
@@ -373,6 +374,7 @@ impl DbPool {
                     status: t.status,
                     sort_order: t.sort_order,
                     is_active: t.is_active,
+                    qr_token: t.qr_token,
                     active_order_id: primary.map(|o| o.id.clone()),
                     active_invoice_number: primary.map(|o| o.invoice_number.clone()),
                     active_order_count: count,
@@ -389,7 +391,7 @@ impl DbPool {
         let row = match self {
             Self::Sqlite(pool) => {
                 sqlx::query_as::<_, CafeTableRow>(
-                    "SELECT t.id, t.zone_id, z.name AS zone_name, t.name, t.capacity, t.status, t.sort_order, t.is_active, t.created_at, t.updated_at
+                    "SELECT t.id, t.zone_id, z.name AS zone_name, t.name, t.capacity, t.status, t.sort_order, t.is_active, t.qr_token, t.created_at, t.updated_at
                      FROM cafe_tables t
                      INNER JOIN zones z ON z.id = t.zone_id
                      WHERE t.id = ?",
@@ -400,7 +402,7 @@ impl DbPool {
             }
             Self::Postgres(pool) => {
                 sqlx::query_as::<_, CafeTableRow>(
-                    "SELECT t.id, t.zone_id, z.name AS zone_name, t.name, t.capacity, t.status, t.sort_order, t.is_active, t.created_at, t.updated_at
+                    "SELECT t.id, t.zone_id, z.name AS zone_name, t.name, t.capacity, t.status, t.sort_order, t.is_active, t.qr_token, t.created_at, t.updated_at
                      FROM cafe_tables t
                      INNER JOIN zones z ON z.id = t.zone_id
                      WHERE t.id = $1",
@@ -442,12 +444,13 @@ impl DbPool {
             .map_err(|_| AppError::BadRequest("Khu vực không tồn tại.".to_string()))?;
 
         let id = Uuid::new_v4().to_string();
+        let qr_token = generate_qr_token();
         let now = Utc::now();
         match self {
             Self::Sqlite(pool) => {
                 sqlx::query(
-                    "INSERT INTO cafe_tables (id, zone_id, name, capacity, status, sort_order, is_active, created_at, updated_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO cafe_tables (id, zone_id, name, capacity, status, sort_order, is_active, qr_token, created_at, updated_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 )
                 .bind(&id)
                 .bind(&req.zone_id)
@@ -456,6 +459,7 @@ impl DbPool {
                 .bind(&status)
                 .bind(req.sort_order)
                 .bind(req.is_active)
+                .bind(&qr_token)
                 .bind(now)
                 .bind(now)
                 .execute(pool)
@@ -463,8 +467,8 @@ impl DbPool {
             }
             Self::Postgres(pool) => {
                 sqlx::query(
-                    "INSERT INTO cafe_tables (id, zone_id, name, capacity, status, sort_order, is_active, created_at, updated_at)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                    "INSERT INTO cafe_tables (id, zone_id, name, capacity, status, sort_order, is_active, qr_token, created_at, updated_at)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
                 )
                 .bind(&id)
                 .bind(&req.zone_id)
@@ -473,6 +477,7 @@ impl DbPool {
                 .bind(&status)
                 .bind(req.sort_order)
                 .bind(req.is_active)
+                .bind(&qr_token)
                 .bind(now)
                 .bind(now)
                 .execute(pool)
@@ -480,6 +485,96 @@ impl DbPool {
             }
         }
         self.get_table_with_order(&id).await
+    }
+
+    pub async fn ensure_all_tables_have_qr_tokens(&self) -> AppResult<usize> {
+        let missing_ids: Vec<String> = match self {
+            Self::Sqlite(pool) => {
+                sqlx::query_scalar(
+                    "SELECT id FROM cafe_tables WHERE qr_token IS NULL OR TRIM(qr_token) = ''",
+                )
+                .fetch_all(pool)
+                .await?
+            }
+            Self::Postgres(pool) => {
+                sqlx::query_scalar(
+                    "SELECT id FROM cafe_tables WHERE qr_token IS NULL OR TRIM(qr_token) = ''",
+                )
+                .fetch_all(pool)
+                .await?
+            }
+        };
+        if missing_ids.is_empty() {
+            return Ok(0);
+        }
+        let now = Utc::now();
+        let mut updated = 0usize;
+        match self {
+            Self::Sqlite(pool) => {
+                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+                for id in &missing_ids {
+                    let token = generate_qr_token();
+                    sqlx::query("UPDATE cafe_tables SET qr_token = ?, updated_at = ? WHERE id = ? AND (qr_token IS NULL OR TRIM(qr_token) = '')")
+                        .bind(&token)
+                        .bind(now)
+                        .bind(id)
+                        .execute(&mut *tx)
+                        .await?;
+                    updated += 1;
+                }
+                tx.commit().await?;
+            }
+            Self::Postgres(pool) => {
+                let mut tx = pool.begin().await?;
+                sqlx::query("SELECT pg_advisory_xact_lock(71007)")
+                    .execute(&mut *tx)
+                    .await?;
+                for id in &missing_ids {
+                    let token = generate_qr_token();
+                    sqlx::query("UPDATE cafe_tables SET qr_token = $1, updated_at = $2 WHERE id = $3 AND (qr_token IS NULL OR TRIM(qr_token) = '')")
+                        .bind(&token)
+                        .bind(now)
+                        .bind(id)
+                        .execute(&mut *tx)
+                        .await?;
+                    updated += 1;
+                }
+                tx.commit().await?;
+            }
+        }
+        Ok(updated)
+    }
+
+    pub async fn rotate_table_qr_token(&self, id: &str) -> AppResult<CafeTableWithOrder> {
+        let _ = self.get_table_row(id).await?;
+        let new_token = generate_qr_token();
+        let now = Utc::now();
+        match self {
+            Self::Sqlite(pool) => {
+                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+                sqlx::query("UPDATE cafe_tables SET qr_token = ?, updated_at = ? WHERE id = ?")
+                    .bind(&new_token)
+                    .bind(now)
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+            }
+            Self::Postgres(pool) => {
+                let mut tx = pool.begin().await?;
+                sqlx::query("SELECT pg_advisory_xact_lock(71007)")
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("UPDATE cafe_tables SET qr_token = $1, updated_at = $2 WHERE id = $3")
+                    .bind(&new_token)
+                    .bind(now)
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+            }
+        }
+        self.get_table_with_order(id).await
     }
 
     pub async fn update_table(

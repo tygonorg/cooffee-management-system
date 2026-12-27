@@ -1,12 +1,19 @@
 import { useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import QRCode from 'qrcode';
 import {
   ArrowRightLeft,
+  Check,
   Clock,
+  Copy,
+  ExternalLink,
   GitMerge,
   Loader2,
   Plus,
+  Printer,
+  QrCode,
+  RefreshCw,
   Scissors,
   ShoppingCart,
   Trash2,
@@ -42,6 +49,11 @@ export function TablesPage() {
   const [splitTargetTableId, setSplitTargetTableId] = useState<string>('');
   const [splitQtyMap, setSplitQtyMap] = useState<Record<string, number>>({});
 
+  // Phase 6: QR modal state
+  const [qrModalTable, setQrModalTable] = useState<CafeTable | null>(null);
+  const [qrSvgMarkup, setQrSvgMarkup] = useState<string>('');
+  const [qrCopied, setQrCopied] = useState(false);
+
   // Admin CRUD modals
   const [zoneModal, setZoneModal] = useState<{ open: boolean; editing: Zone | null }>({
     open: false,
@@ -69,6 +81,103 @@ export function TablesPage() {
     queryFn: () => api.listTables({ include_inactive: false }),
     refetchInterval: 15_000,
   });
+
+  const { data: storeSettings } = useQuery({
+    queryKey: ['settings-public-hint'],
+    queryFn: api.getSettings,
+    staleTime: 60_000,
+  });
+
+  const buildTableQrUrl = (token: string) =>
+    `${window.location.origin}/order/${encodeURIComponent(token)}`;
+
+  const openQrModal = async (t: CafeTable) => {
+    setQrModalTable(t);
+    setQrCopied(false);
+    setQrSvgMarkup('');
+    if (!t.qr_token) return;
+    try {
+      const svg = await QRCode.toString(buildTableQrUrl(t.qr_token), {
+        type: 'svg',
+        margin: 2,
+        width: 240,
+        color: { dark: '#1e1612', light: '#ffffff' },
+      });
+      setQrSvgMarkup(svg);
+    } catch {
+      setQrSvgMarkup('');
+    }
+  };
+
+  const rotateQrMut = useMutation({
+    mutationFn: (tableId: string) => api.rotateTableQrToken(tableId),
+    onSuccess: async (updated) => {
+      setQrModalTable(updated);
+      if (updated.qr_token) {
+        const svg = await QRCode.toString(buildTableQrUrl(updated.qr_token), {
+          type: 'svg',
+          margin: 2,
+          width: 240,
+          color: { dark: '#1e1612', light: '#ffffff' },
+        });
+        setQrSvgMarkup(svg);
+      }
+      setFeedback({
+        kind: 'success',
+        text: `Đã tạo mã QR mới cho ${updated.name}. Mã QR cũ đã bị vô hiệu hóa.`,
+      });
+      refresh();
+    },
+    onError: (err) => {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Đổi mã QR thất bại.',
+      });
+    },
+  });
+
+  const copyQrLink = async (token: string) => {
+    try {
+      await navigator.clipboard.writeText(buildTableQrUrl(token));
+      setQrCopied(true);
+      window.setTimeout(() => setQrCopied(false), 2000);
+    } catch {
+      setFeedback({ kind: 'error', text: 'Không thể sao chép liên kết vào bộ nhớ tạm.' });
+    }
+  };
+
+  const printQrCard = (t: CafeTable) => {
+    if (!t.qr_token || !qrSvgMarkup) return;
+    const win = window.open('', '_blank', 'width=420,height=600');
+    if (!win) return;
+    const storeName = storeSettings?.store_name ?? 'Quán Cà Phê';
+    const url = buildTableQrUrl(t.qr_token);
+    win.document.write(`<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>Thẻ QR ${t.name}</title>
+      <style>
+        body { font-family: system-ui, -apple-system, sans-serif; display:flex; align-items:center; justify-content:center; min-height:100vh; margin:0; background:#faf7f2; }
+        .card { width: 320px; border: 2px solid #2b211a; border-radius: 24px; padding: 28px 24px; text-align:center; background:#fff; }
+        h1 { font-size: 16px; margin: 0 0 4px; color:#2b211a; text-transform: uppercase; letter-spacing: 0.05em; }
+        .zone { font-size: 12px; color: #7a5c46; font-weight: 600; margin: 0; }
+        .table { font-size: 28px; font-weight: 800; color: #1e1612; margin: 4px 0 16px; }
+        .qr { display:inline-block; padding: 10px; border: 1px solid #e5d8c8; border-radius: 16px; background:#fff; }
+        .hint { font-size: 13px; font-weight: 700; color: #8c4a1d; margin: 14px 0 6px; }
+        .sub { font-size: 11px; color: #6e5e54; margin: 0; }
+        .url { font-size: 9px; color: #998a7f; word-break: break-all; margin-top: 10px; }
+        @media print { body { background:#fff; } }
+      </style></head><body>
+      <div class="card">
+        <h1>${storeName.replace(/</g, '&lt;')}</h1>
+        <p class="zone">${t.zone_name.replace(/</g, '&lt;')}</p>
+        <p class="table">${t.name.replace(/</g, '&lt;')}</p>
+        <div class="qr">${qrSvgMarkup}</div>
+        <p class="hint">Quét mã QR để gọi món tại bàn</p>
+        <p class="sub">Yêu cầu sẽ được gửi trực tiếp tới quầy thu ngân</p>
+        <p class="url">${url}</p>
+      </div>
+      <script>window.onload = () => { window.print(); };</script>
+      </body></html>`);
+    win.document.close();
+  };
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ['zones'] });
@@ -408,20 +517,31 @@ export function TablesPage() {
               </div>
 
               <div className="mt-4 space-y-2 border-t border-black/5 pt-3">
-                <button
-                  type="button"
-                  onClick={() =>
-                    navigate(
-                      hasOrder
-                        ? `/pos?orderId=${encodeURIComponent(t.active_order_id!)}`
-                        : `/pos?tableId=${encodeURIComponent(t.id)}`,
-                    )
-                  }
-                  className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-espresso-900 py-2 text-xs font-bold text-cream-50 transition hover:bg-espresso-800"
-                >
-                  <ShoppingCart className="h-3.5 w-3.5" />
-                  {hasOrder ? 'Mở đơn trên POS' : 'Mở bàn & Gọi món'}
-                </button>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      navigate(
+                        hasOrder
+                          ? `/pos?orderId=${encodeURIComponent(t.active_order_id!)}`
+                          : `/pos?tableId=${encodeURIComponent(t.id)}`,
+                      )
+                    }
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-espresso-900 py-2 text-xs font-bold text-cream-50 transition hover:bg-espresso-800"
+                  >
+                    <ShoppingCart className="h-3.5 w-3.5" />
+                    {hasOrder ? 'Mở đơn trên POS' : 'Mở bàn & Gọi món'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void openQrModal(t)}
+                    title="Mã QR gọi món tại bàn"
+                    className="flex items-center justify-center gap-1 rounded-xl border border-roast-300 bg-roast-50 px-3 py-2 text-xs font-bold text-roast-800 transition hover:bg-roast-100"
+                  >
+                    <QrCode className="h-3.5 w-3.5" />
+                    QR
+                  </button>
+                </div>
 
                 {hasOrder ? (
                   <div className="grid grid-cols-3 gap-1.5">
@@ -808,6 +928,115 @@ export function TablesPage() {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Phase 6: Offline SVG QR Order Modal */}
+      {qrModalTable && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+          <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wide text-roast-600">
+                  {qrModalTable.zone_name} · QR gọi món tại bàn (Offline LAN)
+                </p>
+                <h3 className="text-xl font-extrabold text-espresso-950">{qrModalTable.name}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQrModalTable(null)}
+                className="rounded-xl p-1 text-espresso-500 hover:bg-cream-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {qrModalTable.qr_token ? (
+              <div className="mt-4 space-y-4">
+                <div className="flex flex-col items-center rounded-2xl border border-cream-200 bg-cream-50/70 p-4">
+                  {qrSvgMarkup ? (
+                    <div
+                      className="rounded-xl bg-white p-2 shadow-xs"
+                      dangerouslySetInnerHTML={{ __html: qrSvgMarkup }}
+                    />
+                  ) : (
+                    <div className="flex h-60 w-60 items-center justify-center text-xs text-espresso-500">
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      Đang tạo mã QR…
+                    </div>
+                  )}
+                  <p className="mt-3 max-w-full break-all rounded-lg bg-white px-2.5 py-1.5 font-mono text-[10px] text-espresso-600 ring-1 ring-cream-200">
+                    {buildTableQrUrl(qrModalTable.qr_token)}
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void copyQrLink(qrModalTable.qr_token!)}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-cream-300 bg-white py-2.5 text-xs font-bold text-espresso-800 hover:bg-cream-50"
+                  >
+                    {qrCopied ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        Đã sao chép!
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        Copy link
+                      </>
+                    )}
+                  </button>
+                  <a
+                    href={buildTableQrUrl(qrModalTable.qr_token)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-roast-600 py-2.5 text-xs font-bold text-white hover:bg-roast-700"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    Mở trang gọi món
+                  </a>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-cream-200 pt-3">
+                  <button
+                    type="button"
+                    onClick={() => printQrCard(qrModalTable)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-espresso-900 px-4 py-2 text-xs font-bold text-cream-50 hover:bg-espresso-800"
+                  >
+                    <Printer className="h-3.5 w-3.5" />
+                    In thẻ QR để bàn
+                  </button>
+                  {canManage && (
+                    <button
+                      type="button"
+                      disabled={rotateQrMut.isPending}
+                      onClick={() => {
+                        if (
+                          window.confirm(
+                            `Đổi mã QR mới cho ${qrModalTable.name}? Mã QR đang dán trên bàn sẽ bị vô hiệu hóa ngay lập tức.`,
+                          )
+                        ) {
+                          rotateQrMut.mutate(qrModalTable.id);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${rotateQrMut.isPending ? 'animate-spin' : ''}`}
+                      />
+                      Đổi mã QR mới
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <p className="mt-4 text-sm text-espresso-600">
+                Bàn chưa có mã QR. Vui lòng khởi động lại máy chủ hoặc bấm đổi mã mới.
+              </p>
+            )}
+          </div>
         </div>
       )}
     </div>

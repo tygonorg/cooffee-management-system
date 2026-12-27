@@ -10,17 +10,20 @@ pub mod kds;
 pub mod menu;
 pub mod orders;
 pub mod promotions;
+pub mod qr_orders;
 pub mod recipes;
 pub mod reports;
 pub mod settings;
 pub mod shifts;
 pub mod suppliers;
+pub mod system;
 pub mod tables;
 pub mod users;
 
 use axum::{
     Router,
     http::{HeaderValue, Method, header},
+    middleware,
     routing::{get, patch, post, put},
 };
 use tower_http::{
@@ -28,28 +31,56 @@ use tower_http::{
     trace::TraceLayer,
 };
 
-use crate::{config::Config, db::DbPool, realtime::RealtimeHub};
+use crate::{
+    auth::{RateLimiter, rate_limit_middleware, security_headers_middleware},
+    config::Config,
+    db::DbPool,
+    realtime::RealtimeHub,
+};
 
 #[derive(Clone)]
 pub struct AppState {
     pub db: DbPool,
     pub config: Config,
     pub realtime: RealtimeHub,
+    pub rate_limiter: RateLimiter,
 }
 
 pub fn create_router(db: DbPool, config: Config) -> Router {
     let cors = build_cors_layer(&config.cors_origin);
     let realtime = RealtimeHub::default();
+    let rate_limiter = RateLimiter::new(config.auth_rate_limit_per_min);
     let state = AppState {
         db,
         config,
         realtime,
+        rate_limiter,
     };
+
+    let rate_limited_routes = Router::new()
+        .route("/auth/login", post(auth::login))
+        .route("/auth/pin-login", post(auth::pin_login))
+        // Phase 6: Public Guest QR Order API (no JWT; authenticated by qr_token)
+        .route(
+            "/public/qr/{qr_token}/menu",
+            get(qr_orders::public_get_menu),
+        )
+        .route(
+            "/public/qr/{qr_token}/orders",
+            post(qr_orders::public_submit_order),
+        )
+        .route(
+            "/public/qr/{qr_token}/requests/{request_id}",
+            get(qr_orders::public_get_request_status),
+        )
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            rate_limit_middleware,
+        ));
 
     let api_routes = Router::new()
         .route("/health", get(health::health_check))
-        .route("/auth/login", post(auth::login))
-        .route("/auth/pin-login", post(auth::pin_login))
+        .merge(rate_limited_routes)
         .route("/auth/me", get(auth::me))
         .route("/dashboard/overview", get(settings::overview))
         .route("/dashboard/sales-summary", get(settings::sales_summary))
@@ -125,6 +156,29 @@ pub fn create_router(db: DbPool, config: Config) -> Router {
         .route("/tables/{id}/status", patch(tables::update_table_status))
         .route("/tables/{id}/transfer", post(tables::transfer_table))
         .route("/tables/{id}/merge", post(tables::merge_tables))
+        .route(
+            "/tables/{id}/qr-token/rotate",
+            post(qr_orders::rotate_table_qr_token),
+        )
+        // Phase 6: Staff QR Order Approval Queue
+        .route("/qr-orders", get(qr_orders::list_qr_orders))
+        .route("/qr-orders/{id}/approve", post(qr_orders::approve_qr_order))
+        .route("/qr-orders/{id}/reject", post(qr_orders::reject_qr_order))
+        // Phase 6: System Info & Database Backups (Admin ONLY)
+        .route("/system/info", get(system::get_system_info))
+        .route(
+            "/system/backups",
+            get(system::list_backups).post(system::create_backup),
+        )
+        .route(
+            "/system/backups/{id}",
+            axum::routing::delete(system::delete_backup),
+        )
+        .route("/system/backups/{id}/verify", post(system::verify_backup))
+        .route(
+            "/system/backups/{id}/download",
+            get(system::download_backup),
+        )
         // Phase 1: Orders, POS & Cash Ledger
         .route(
             "/orders",
@@ -308,6 +362,7 @@ pub fn create_router(db: DbPool, config: Config) -> Router {
     Router::new()
         .nest("/api", api_routes)
         .layer(cors)
+        .layer(middleware::from_fn(security_headers_middleware))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }

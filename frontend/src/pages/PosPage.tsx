@@ -12,6 +12,7 @@ import {
   Loader2,
   Minus,
   Plus,
+  QrCode,
   RefreshCw,
   Save,
   Search,
@@ -22,6 +23,7 @@ import {
   UserCheck,
   UserPlus,
   X,
+  XCircle,
 } from 'lucide-react';
 import { api } from '../api/client';
 import { useRealtimeEvents } from '../hooks/useRealtimeEvents';
@@ -37,8 +39,15 @@ import type {
   OrderItemInput,
   PaymentInput,
   Product,
+  QrOrderStatus,
 } from '../types';
-import { CHANNEL_META, CUSTOMER_TIER_META, PROMO_TYPE_META, formatVnd } from '../utils/format';
+import {
+  CHANNEL_META,
+  CUSTOMER_TIER_META,
+  PROMO_TYPE_META,
+  formatDateTimeVN,
+  formatVnd,
+} from '../utils/format';
 
 interface DraftLine {
   localId: string;
@@ -118,6 +127,12 @@ export function PosPage() {
   const [receiptWidth, setReceiptWidth] = useState<'80mm' | '58mm'>('80mm');
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
+  // Phase 6: QR Order approval queue drawer
+  const [qrDrawerOpen, setQrDrawerOpen] = useState(false);
+  const [qrTab, setQrTab] = useState<QrOrderStatus>('pending');
+  const [rejectingId, setRejectingId] = useState<string | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+
   const { data: menu, isLoading: menuLoading } = useQuery({
     queryKey: ['pos-menu'],
     queryFn: api.getPosMenu,
@@ -136,6 +151,61 @@ export function PosPage() {
   const { data: currentShift } = useQuery({
     queryKey: ['current-shift'],
     queryFn: api.getCurrentShift,
+  });
+
+  const { data: pendingQrOrders = [] } = useQuery({
+    queryKey: ['qr-orders', 'pending'],
+    queryFn: () => api.listQrOrders('pending'),
+    refetchInterval: 30_000,
+  });
+
+  const { data: tabQrOrders = [], isLoading: qrListLoading } = useQuery({
+    queryKey: ['qr-orders', qrTab],
+    queryFn: () => api.listQrOrders(qrTab),
+    enabled: qrDrawerOpen && qrTab !== 'pending',
+  });
+
+  const displayedQrOrders = qrTab === 'pending' ? pendingQrOrders : tabQrOrders;
+
+  const approveQrMutation = useMutation({
+    mutationFn: (id: string) => api.approveQrOrder(id),
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ['qr-orders'] });
+      void queryClient.invalidateQueries({ queryKey: ['tables'] });
+      void queryClient.invalidateQueries({ queryKey: ['orders'] });
+      void queryClient.invalidateQueries({ queryKey: ['kds-queue'] });
+      setFeedback({
+        kind: 'success',
+        text: res.created_new_order
+          ? `Đã duyệt ${res.request.request_code} → Mở đơn mới ${res.order.invoice_number} (${res.request.table_name}).`
+          : `Đã duyệt ${res.request.request_code} → Thêm món vào đơn ${res.order.invoice_number} (${res.request.table_name}).`,
+      });
+    },
+    onError: (err) => {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Duyệt yêu cầu QR thất bại.',
+      });
+    },
+  });
+
+  const rejectQrMutation = useMutation({
+    mutationFn: ({ id, reason }: { id: string; reason: string }) => api.rejectQrOrder(id, reason),
+    onSuccess: (res) => {
+      setRejectingId(null);
+      setRejectReason('');
+      void queryClient.invalidateQueries({ queryKey: ['qr-orders'] });
+      setFeedback({
+        kind: 'success',
+        text: `Đã từ chối yêu cầu ${res.request_code} (${res.table_name}).`,
+      });
+    },
+    onError: (err) => {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Từ chối yêu cầu QR thất bại.',
+      });
+    },
   });
 
   const handlePosRealtime = useCallback(
@@ -158,6 +228,19 @@ export function PosPage() {
         eventName === 'shift.movement_created'
       ) {
         void queryClient.invalidateQueries({ queryKey: ['current-shift'] });
+      }
+      if (eventName === 'qr_order.created') {
+        void queryClient.invalidateQueries({ queryKey: ['qr-orders'] });
+        const tbl = typeof payload.data.table_name === 'string' ? payload.data.table_name : 'bàn';
+        const code = typeof payload.data.request_code === 'string' ? payload.data.request_code : '';
+        setFeedback({
+          kind: 'success',
+          text: `Có yêu cầu gọi món QR mới từ ${tbl}${code ? ` (${code})` : ''}!`,
+        });
+      }
+      if (eventName === 'qr_order.reviewed') {
+        void queryClient.invalidateQueries({ queryKey: ['qr-orders'] });
+        void queryClient.invalidateQueries({ queryKey: ['tables'] });
       }
     },
     [queryClient],
@@ -615,41 +698,67 @@ export function PosPage() {
 
   return (
     <div className="space-y-4">
-      {/* Shift Status Banner */}
-      {currentShift && !currentShift.active_shift ? (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900 shadow-xs">
-          <span className="flex items-center gap-2 font-semibold">
-            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
-            Chưa mở ca làm việc! Giao dịch thu/hoàn tiền vẫn hoạt động nhưng chưa gắn vào két ca để đối soát Z-Report.
-          </span>
-          <Link
-            to="/shifts"
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-1.5 text-xs font-bold text-white transition hover:bg-amber-700"
-          >
-            <Clock className="h-3.5 w-3.5" />
-            Mở ca ngay
-          </Link>
+      {/* Shift Status Banner + QR Order Queue Trigger */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          {currentShift && !currentShift.active_shift ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900 shadow-xs">
+              <span className="flex items-center gap-2 font-semibold">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                Chưa mở ca làm việc! Giao dịch thu/hoàn tiền vẫn hoạt động nhưng chưa gắn vào két ca để đối soát Z-Report.
+              </span>
+              <Link
+                to="/shifts"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-1.5 text-xs font-bold text-white transition hover:bg-amber-700"
+              >
+                <Clock className="h-3.5 w-3.5" />
+                Mở ca ngay
+              </Link>
+            </div>
+          ) : currentShift?.active_shift ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-2.5 text-xs text-emerald-900">
+              <span className="flex flex-wrap items-center gap-2 font-medium tabular-nums">
+                <Clock className="h-3.5 w-3.5 text-emerald-600" />
+                <span>
+                  Ca đang mở: <strong>{currentShift.active_shift.shift_code}</strong>
+                </span>
+                <span className="text-emerald-400">•</span>
+                <span>
+                  Tiền mặt lý thuyết: <strong>{formatVnd(currentShift.active_shift.expected_cash)}</strong>
+                </span>
+              </span>
+              <Link
+                to="/shifts"
+                className="font-bold text-emerald-800 hover:underline"
+              >
+                Quản lý ca &amp; Đóng ca →
+              </Link>
+            </div>
+          ) : null}
         </div>
-      ) : currentShift?.active_shift ? (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-2 text-xs text-emerald-900">
-          <span className="flex flex-wrap items-center gap-2 font-medium tabular-nums">
-            <Clock className="h-3.5 w-3.5 text-emerald-600" />
-            <span>
-              Ca đang mở: <strong>{currentShift.active_shift.shift_code}</strong>
+
+        <button
+          type="button"
+          onClick={() => {
+            setQrTab('pending');
+            setQrDrawerOpen(true);
+            void queryClient.invalidateQueries({ queryKey: ['qr-orders'] });
+          }}
+          className={`inline-flex shrink-0 items-center gap-2 rounded-2xl px-4 py-2.5 text-xs font-extrabold shadow-xs transition ${
+            pendingQrOrders.length > 0
+              ? 'bg-roast-600 text-white ring-2 ring-roast-300 hover:bg-roast-700'
+              : 'border border-cream-300 bg-white text-espresso-800 hover:bg-cream-50'
+          }`}
+        >
+          <QrCode className="h-4 w-4" />
+          Yêu cầu QR
+          {pendingQrOrders.length > 0 && (
+            <span className="flex h-5 min-w-5 animate-pulse items-center justify-center rounded-full bg-white px-1.5 text-[11px] font-extrabold text-roast-700 tabular-nums">
+              {pendingQrOrders.length}
             </span>
-            <span className="text-emerald-400">•</span>
-            <span>
-              Tiền mặt lý thuyết: <strong>{formatVnd(currentShift.active_shift.expected_cash)}</strong>
-            </span>
-          </span>
-          <Link
-            to="/shifts"
-            className="font-bold text-emerald-800 hover:underline"
-          >
-            Quản lý ca &amp; Đóng ca →
-          </Link>
-        </div>
-      ) : null}
+          )}
+        </button>
+      </div>
 
       {feedback && (
         <div
@@ -1444,6 +1553,225 @@ export function PosPage() {
               >
                 Hoàn tất &amp; Bán đơn tiếp
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Phase 6: QR Order Approval Slide-over Drawer */}
+      {qrDrawerOpen && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-black/45">
+          <div className="flex h-full w-full max-w-lg flex-col bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-cream-200 bg-espresso-900 px-5 py-4 text-cream-50">
+              <div className="flex items-center gap-2.5">
+                <QrCode className="h-5 w-5 text-roast-400" />
+                <div>
+                  <h3 className="text-base font-extrabold">Hàng đợi gọi món QR</h3>
+                  <p className="text-[11px] text-espresso-300">
+                    Tự động đồng bộ realtime khi khách gửi đơn từ bàn
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setQrDrawerOpen(false);
+                  setRejectingId(null);
+                  setRejectReason('');
+                }}
+                className="rounded-xl p-1.5 text-espresso-200 hover:bg-espresso-800"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex gap-1.5 border-b border-cream-200 bg-cream-50 px-4 py-2.5">
+              {(
+                [
+                  { id: 'pending', label: `Chờ duyệt (${pendingQrOrders.length})` },
+                  { id: 'approved', label: 'Đã duyệt' },
+                  { id: 'rejected', label: 'Đã từ chối' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setQrTab(tab.id);
+                    setRejectingId(null);
+                    setRejectReason('');
+                  }}
+                  className={`rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                    qrTab === tab.id
+                      ? 'bg-espresso-900 text-cream-50'
+                      : 'bg-white text-espresso-700 ring-1 ring-cream-200 hover:bg-cream-100'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex-1 space-y-3 overflow-y-auto p-4">
+              {qrListLoading && qrTab !== 'pending' ? (
+                <div className="flex items-center justify-center py-12 text-xs text-espresso-500">
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin text-roast-600" />
+                  Đang tải danh sách…
+                </div>
+              ) : displayedQrOrders.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-cream-300 py-14 text-center text-xs text-espresso-500">
+                  {qrTab === 'pending'
+                    ? 'Hiện không có yêu cầu gọi món QR nào đang chờ duyệt.'
+                    : 'Chưa có yêu cầu nào trong mục này.'}
+                </div>
+              ) : (
+                displayedQrOrders.map((req) => (
+                  <div
+                    key={req.id}
+                    className={`rounded-2xl border p-4 shadow-xs ${
+                      req.status === 'pending'
+                        ? 'border-roast-300 bg-roast-50/40'
+                        : req.status === 'approved'
+                          ? 'border-emerald-200 bg-emerald-50/40'
+                          : 'border-rose-200 bg-rose-50/40'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-extrabold text-espresso-950">
+                          {req.table_name}{' '}
+                          <span className="text-xs font-semibold text-espresso-500">
+                            · {req.zone_name}
+                          </span>
+                        </p>
+                        <p className="text-[11px] text-espresso-500">
+                          <span className="font-mono font-bold text-espresso-700">
+                            {req.request_code}
+                          </span>{' '}
+                          · {formatDateTimeVN(req.created_at, store?.timezone)}
+                        </p>
+                      </div>
+                      <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-extrabold text-roast-700 ring-1 ring-cream-300 tabular-nums">
+                        {formatVnd(req.estimated_total)}
+                      </span>
+                    </div>
+
+                    {(req.customer_name || req.customer_phone || req.notes) && (
+                      <div className="mt-2 rounded-xl bg-white/85 px-3 py-1.5 text-[11px] text-espresso-700">
+                        {(req.customer_name || req.customer_phone) && (
+                          <p className="font-semibold">
+                            Khách: {req.customer_name || 'Khách lẻ'}
+                            {req.customer_phone ? ` · ${req.customer_phone}` : ''}
+                          </p>
+                        )}
+                        {req.notes && <p className="italic text-roast-800">Ghi chú: {req.notes}</p>}
+                      </div>
+                    )}
+
+                    <ul className="mt-2.5 space-y-1 border-t border-black/5 pt-2 text-xs">
+                      {req.items.map((it, idx) => (
+                        <li key={idx} className="flex justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="font-bold text-espresso-950">
+                              {it.quantity}× {it.product_name}
+                              {it.variant_name ? ` (${it.variant_name})` : ''}
+                            </span>
+                            {it.modifiers.length > 0 && (
+                              <p className="text-[10px] text-espresso-500">
+                                {it.modifiers.map((m) => m.option_name).join(', ')}
+                              </p>
+                            )}
+                            {it.notes && (
+                              <p className="text-[10px] italic text-roast-700">{it.notes}</p>
+                            )}
+                          </div>
+                          <span className="shrink-0 font-semibold text-espresso-800 tabular-nums">
+                            {formatVnd(it.line_total)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+
+                    {req.status === 'pending' && (
+                      <div className="mt-3 space-y-2 border-t border-black/5 pt-3">
+                        {rejectingId === req.id ? (
+                          <div className="space-y-2">
+                            <input
+                              type="text"
+                              value={rejectReason}
+                              onChange={(e) => setRejectReason(e.target.value)}
+                              placeholder="Nhập lý do từ chối (bắt buộc)…"
+                              className="w-full rounded-xl border border-rose-300 bg-white px-3 py-2 text-xs outline-none focus:border-rose-500"
+                            />
+                            <div className="flex justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRejectingId(null);
+                                  setRejectReason('');
+                                }}
+                                className="rounded-xl border border-cream-300 bg-white px-3 py-1.5 text-xs font-bold text-espresso-700"
+                              >
+                                Hủy
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!rejectReason.trim() || rejectQrMutation.isPending}
+                                onClick={() =>
+                                  rejectQrMutation.mutate({
+                                    id: req.id,
+                                    reason: rejectReason.trim(),
+                                  })
+                                }
+                                className="rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-bold text-white disabled:opacity-50"
+                              >
+                                Xác nhận từ chối
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              disabled={approveQrMutation.isPending}
+                              onClick={() => approveQrMutation.mutate(req.id)}
+                              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 py-2 text-xs font-bold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-50"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              Duyệt vào bàn
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRejectingId(req.id);
+                                setRejectReason('');
+                              }}
+                              className="inline-flex items-center justify-center gap-1 rounded-xl border border-rose-200 bg-white px-3.5 py-2 text-xs font-bold text-rose-700 hover:bg-rose-50"
+                            >
+                              <XCircle className="h-3.5 w-3.5" />
+                              Từ chối
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {req.status === 'approved' && req.approved_invoice_number && (
+                      <p className="mt-2 border-t border-black/5 pt-2 text-[11px] font-bold text-emerald-800">
+                        Đã gộp/mở hóa đơn: <span className="font-mono">{req.approved_invoice_number}</span>
+                        {req.reviewed_by_name ? ` · bởi ${req.reviewed_by_name}` : ''}
+                      </p>
+                    )}
+
+                    {req.status === 'rejected' && req.reject_reason && (
+                      <p className="mt-2 border-t border-black/5 pt-2 text-[11px] font-semibold text-rose-800">
+                        Lý do từ chối: {req.reject_reason}
+                        {req.reviewed_by_name ? ` · bởi ${req.reviewed_by_name}` : ''}
+                      </p>
+                    )}
+                  </div>
+                ))
+              )}
             </div>
           </div>
         </div>

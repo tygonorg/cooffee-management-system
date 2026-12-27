@@ -103,6 +103,12 @@ pub fn format_expense_date_prefix(now_utc: DateTime<Utc>, tz: &str) -> String {
     format!("CP-{}-", local_date.format("%Y%m%d"))
 }
 
+pub fn format_qr_request_date_prefix(now_utc: DateTime<Utc>, tz: &str) -> String {
+    let offset = parse_timezone_offset(tz);
+    let local_date = now_utc.with_timezone(&offset).date_naive();
+    format!("QR-{}-", local_date.format("%Y%m%d"))
+}
+
 pub fn local_hour_from_utc(dt_utc: DateTime<Utc>, tz: &str) -> u32 {
     use chrono::Timelike;
     let offset = parse_timezone_offset(tz);

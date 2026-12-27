@@ -3697,3 +3697,541 @@ async fn phase5_regression_tc_p5_068_split_same_fund_monotonic_financial_tx_orde
     assert_eq!(final_items.len(), 6);
     assert_ledger_consistent(final_items, init_ewallet, cur_final);
 }
+
+// ======================================================================
+// Phase 6: QR Order, SQLite Backup/Verify/Download, Rate Limit & Headers
+// ======================================================================
+
+struct TempDirGuard {
+    path: std::path::PathBuf,
+}
+
+impl TempDirGuard {
+    fn new(prefix: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("{}-{}", prefix, uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self { path: dir }
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+#[tokio::test]
+async fn phase6_qr_order_public_menu_submit_approve_reject_and_token_rotate_work() {
+    let (app, _db) = setup_app().await;
+    let admin_token = login_with_password(&app, "admin", "admin123").await;
+    let manager_token = login_with_password(&app, "manager", "manager123").await;
+    let cashier_token = login_with_password(&app, "cashier", "cashier123").await;
+    let barista_token = login_with_password(&app, "barista", "barista123").await;
+
+    // 1. All seeded tables automatically have qr_token
+    let (st, tables) = send_json(&app, Method::GET, "/api/tables", Some(&admin_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let arr = tables.as_array().unwrap();
+    assert!(arr.len() >= 2);
+    let t1_id = arr[0]["id"].as_str().unwrap().to_string();
+    let t1_qr = arr[0]["qr_token"].as_str().unwrap().to_string();
+    let t2_qr = arr[1]["qr_token"].as_str().unwrap().to_string();
+    assert_eq!(t1_qr.len(), 32);
+    assert_ne!(t1_qr, t2_qr);
+
+    // 2. Mark one product out_of_stock and confirm it is hidden from public QR menu
+    let (st, products) = send_json(&app, Method::GET, "/api/products", Some(&admin_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let prod_list = products.as_array().unwrap();
+    let avail_prod = prod_list
+        .iter()
+        .find(|p| p["status"] == "available" && p["modifier_group_ids"].as_array().map(|a| a.is_empty()).unwrap_or(true))
+        .unwrap_or(&prod_list[0]);
+    let avail_id = avail_prod["id"].as_str().unwrap().to_string();
+    let expected_base_price = avail_prod["base_price"].as_i64().unwrap();
+    let default_variant_adj = avail_prod["variants"]
+        .as_array()
+        .and_then(|vs| vs.iter().find(|v| v["is_default"] == true).or_else(|| vs.first()))
+        .and_then(|v| v["price_adjustment"].as_i64())
+        .unwrap_or(0);
+    let default_variant_id = avail_prod["variants"]
+        .as_array()
+        .and_then(|vs| vs.iter().find(|v| v["is_default"] == true).or_else(|| vs.first()))
+        .and_then(|v| v["id"].as_str())
+        .map(ToOwned::to_owned);
+
+    let oos_prod = prod_list.iter().find(|p| p["id"].as_str().unwrap() != avail_id).unwrap();
+    let oos_id = oos_prod["id"].as_str().unwrap().to_string();
+    let (st, _) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/products/{}/status", oos_id),
+        Some(&admin_token),
+        Some(json!({ "status": "out_of_stock" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Invalid token -> 404
+    let (st, _) = send_json(&app, Method::GET, "/api/public/qr/invalid-token-xyz/menu", None, None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // Public menu -> 200, no sensitive fields, no out_of_stock product
+    let (st, menu) = send_json(&app, Method::GET, &format!("/api/public/qr/{}/menu", t1_qr), None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(menu["store"]["store_name"].as_str().is_some());
+    assert!(menu["store"].get("bank_account_no").is_none());
+    let pub_products = menu["products"].as_array().unwrap();
+    assert!(!pub_products.iter().any(|p| p["id"] == oos_id));
+    let sample_p = &pub_products[0];
+    assert!(sample_p.get("unit_cost").is_none());
+    assert!(sample_p.get("stock_qty").is_none());
+
+    // Required modifier options if the chosen product has required groups
+    let mod_groups = menu["modifier_groups"].as_array().unwrap();
+    let mut required_mod_ids: Vec<String> = Vec::new();
+    let mut required_mod_adj: i64 = 0;
+    if let Some(gids) = avail_prod["modifier_group_ids"].as_array() {
+        for gid in gids {
+            if let Some(g) = mod_groups.iter().find(|g| g["id"] == *gid && g["is_required"] == true) {
+                if let Some(first_opt) = g["options"].as_array().and_then(|o| o.first()) {
+                    required_mod_ids.push(first_opt["id"].as_str().unwrap().to_string());
+                    required_mod_adj += first_opt["price_adjustment"].as_i64().unwrap_or(0);
+                }
+            }
+        }
+    }
+    let expected_unit = (expected_base_price + default_variant_adj + required_mod_adj).max(0);
+
+    // Empty items rejected -> 400
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/public/qr/{}/orders", t1_qr),
+        None,
+        Some(json!({ "customer_name": "An", "items": [] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // 3. Submit request 1 with spoofed client unit_price & estimated_total -> server recalculates
+    let (st, req1) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/public/qr/{}/orders", t1_qr),
+        None,
+        Some(json!({
+            "customer_name": "Nguyễn Văn An",
+            "customer_phone": "0901234567",
+            "notes": "Ít ngọt",
+            "estimated_total": 1,
+            "items": [{
+                "product_id": avail_id,
+                "variant_id": default_variant_id,
+                "modifier_option_ids": required_mod_ids,
+                "quantity": 2,
+                "unit_price": 1,
+                "notes": "Ly đá riêng"
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "submit qr order failed: {:?}", req1);
+    let req1_id = req1["id"].as_str().unwrap().to_string();
+    assert!(req1["request_code"].as_str().unwrap().starts_with("QR-"));
+    assert_eq!(req1["status"], "pending");
+    assert_eq!(req1["estimated_total"].as_i64().unwrap(), expected_unit * 2);
+
+    // 4. Anti-IDOR: table 2 token cannot inspect table 1 request
+    let (st, _) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/public/qr/{}/requests/{}", t2_qr, req1_id),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // Table 1 token can inspect its own request
+    let (st, req1_pub) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/public/qr/{}/requests/{}", t1_qr, req1_id),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(req1_pub["status"], "pending");
+
+    // 5. RBAC checks
+    let (st, _) = send_json(&app, Method::GET, "/api/qr-orders", Some(&barista_token), None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/tables/{}/qr-token/rotate", t1_id),
+        Some(&cashier_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 6. Cashier approves request 1 -> creates new dine_in order & marks table occupied
+    let (st, pending_list) = send_json(&app, Method::GET, "/api/qr-orders?status=pending", Some(&cashier_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(pending_list.as_array().unwrap().len(), 1);
+
+    let (st, app1) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/qr-orders/{}/approve", req1_id),
+        Some(&cashier_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "approve 1 failed: {:?}", app1);
+    assert_eq!(app1["created_new_order"], true);
+    let created_order_id = app1["order"]["id"].as_str().unwrap().to_string();
+    let created_invoice = app1["order"]["invoice_number"].as_str().unwrap().to_string();
+    assert!(created_invoice.starts_with("HD-"));
+    assert_eq!(app1["order"]["channel"], "dine_in");
+    assert_eq!(app1["order"]["subtotal"].as_i64().unwrap(), expected_unit * 2);
+
+    // Public status now reflects approved + invoice_number
+    let (st, req1_after) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/public/qr/{}/requests/{}", t1_qr, req1_id),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(req1_after["status"], "approved");
+    assert_eq!(req1_after["invoice_number"], created_invoice);
+
+    // Re-approving returns 409 Conflict
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/qr-orders/{}/approve", req1_id),
+        Some(&cashier_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    // 7. Submit & approve request 2 on SAME table -> appends to existing open order
+    let (st, req2) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/public/qr/{}/orders", t1_qr),
+        None,
+        Some(json!({
+            "items": [{
+                "product_id": avail_id,
+                "variant_id": default_variant_id,
+                "modifier_option_ids": required_mod_ids,
+                "quantity": 1,
+                "notes": "Gọi thêm"
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let req2_id = req2["id"].as_str().unwrap().to_string();
+
+    let (st, app2) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/qr-orders/{}/approve", req2_id),
+        Some(&manager_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(app2["created_new_order"], false);
+    assert_eq!(app2["order"]["id"], created_order_id);
+    assert_eq!(app2["order"]["subtotal"].as_i64().unwrap(), expected_unit * 3);
+
+    // 8. Submit request 3 & test reject validation (empty reason -> 400, valid -> rejected)
+    let (st, req3) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/public/qr/{}/orders", t1_qr),
+        None,
+        Some(json!({
+            "items": [{
+                "product_id": avail_id,
+                "variant_id": default_variant_id,
+                "modifier_option_ids": required_mod_ids,
+                "quantity": 1
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let req3_id = req3["id"].as_str().unwrap().to_string();
+
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/qr-orders/{}/reject", req3_id),
+        Some(&cashier_token),
+        Some(json!({ "reason": "   " })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, rej3) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/qr-orders/{}/reject", req3_id),
+        Some(&cashier_token),
+        Some(json!({ "reason": "Khách đổi ý" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(rej3["status"], "rejected");
+    assert_eq!(rej3["reject_reason"], "Khách đổi ý");
+
+    let (st, req3_pub) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/public/qr/{}/requests/{}", t1_qr, req3_id),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(req3_pub["status"], "rejected");
+    assert_eq!(req3_pub["reject_reason"], "Khách đổi ý");
+
+    // 9. Rotate QR token -> old token stops working (404), new token works (200)
+    let (st, rotated) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/tables/{}/qr-token/rotate", t1_id),
+        Some(&manager_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let new_qr = rotated["qr_token"].as_str().unwrap().to_string();
+    assert_ne!(new_qr, t1_qr);
+
+    let (st, _) = send_json(&app, Method::GET, &format!("/api/public/qr/{}/menu", t1_qr), None, None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = send_json(&app, Method::GET, &format!("/api/public/qr/{}/menu", new_qr), None, None).await;
+    assert_eq!(st, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn phase6_sqlite_backup_vacuum_into_verify_download_and_delete_work() {
+    let tmp = TempDirGuard::new("cafe-p6-backup");
+    let db_path = tmp.path.join("test-cafe.db");
+    let backup_dir = tmp.path.join("backups");
+
+    let mut cfg = Config::for_test();
+    cfg.database_url = format!("sqlite://{}?mode=rwc", db_path.to_string_lossy());
+    cfg.backup_dir = backup_dir.to_string_lossy().to_string();
+
+    let db = DbPool::connect(&cfg.database_url).await.unwrap();
+    db.run_migrations().await.unwrap();
+    db.seed_demo_data_if_empty(&cfg.store_timezone).await.unwrap();
+    let app = create_router(db, cfg);
+
+    let admin_token = login_with_password(&app, "admin", "admin123").await;
+    let manager_token = login_with_password(&app, "manager", "manager123").await;
+    let cashier_token = login_with_password(&app, "cashier", "cashier123").await;
+
+    // 1. Admin ONLY RBAC
+    for tok in [&manager_token, &cashier_token] {
+        let (st, _) = send_json(&app, Method::GET, "/api/system/info", Some(tok), None).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        let (st, _) = send_json(&app, Method::GET, "/api/system/backups", Some(tok), None).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        let (st, _) = send_json(&app, Method::POST, "/api/system/backups", Some(tok), Some(json!({}))).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+    }
+
+    // 2. System info
+    let (st, info) = send_json(&app, Method::GET, "/api/system/info", Some(&admin_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(info["db_driver"], "sqlite");
+    assert_eq!(info["security_headers_enabled"], true);
+    assert_eq!(info["total_backups"], 0);
+
+    // 3. Create hot SQLite backup via VACUUM INTO
+    let (st, created) = send_json(
+        &app,
+        Method::POST,
+        "/api/system/backups",
+        Some(&admin_token),
+        Some(json!({ "note": "Sao lưu kiểm thử Phase 6" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "backup create failed: {:?}", created);
+    let backup_id = created["id"].as_str().unwrap().to_string();
+    let filename = created["filename"].as_str().unwrap().to_string();
+    assert!(filename.ends_with(".db"), "expected .db snapshot, got {}", filename);
+    assert_eq!(created["file_exists"], true);
+    assert!(created["size_bytes"].as_i64().unwrap() > 0);
+
+    // 4. Verify integrity via read-only PRAGMA integrity_check
+    let (st, verify) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/system/backups/{}/verify", backup_id),
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "verify failed: {:?}", verify);
+    assert_eq!(verify["ok"], true);
+    assert_eq!(verify["file_exists"], true);
+    assert!(verify["table_count"].as_i64().unwrap() >= 25);
+
+    // 5. Path traversal defense helper check
+    assert!(
+        crate::db::backups::resolve_existing_backup_path(&backup_dir.to_string_lossy(), "../test-cafe.db").is_err()
+    );
+
+    // 6. Download streams valid SQLite file with attachment header
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/api/system/backups/{}/download", backup_id))
+        .header(header::AUTHORIZATION, format!("Bearer {}", admin_token))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let cd = resp
+        .headers()
+        .get(header::CONTENT_DISPOSITION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(cd.contains("attachment;") && cd.contains(&filename), "bad Content-Disposition: {}", cd);
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    assert!(bytes.starts_with(b"SQLite format 3\0"));
+
+    // 7. Delete removes file + record
+    let (st, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/system/backups/{}", backup_id),
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    assert!(!backup_dir.join(&filename).exists());
+
+    let (st, list_after) = send_json(&app, Method::GET, "/api/system/backups", Some(&admin_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(list_after.as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn phase6_rate_limit_and_security_headers_work() {
+    let mut cfg = Config::for_test();
+    cfg.auth_rate_limit_per_min = 3;
+    let db = DbPool::connect(&cfg.database_url).await.unwrap();
+    db.run_migrations().await.unwrap();
+    db.seed_demo_data_if_empty(&cfg.store_timezone).await.unwrap();
+    let app = create_router(db, cfg);
+
+    let send_with_ip = |method: Method, uri: &str, ip: &str, body: Option<Value>| {
+        let app_clone = app.clone();
+        let uri_s = uri.to_string();
+        let ip_s = ip.to_string();
+        async move {
+            let builder = Request::builder()
+                .method(method)
+                .uri(&uri_s)
+                .header("x-forwarded-for", &ip_s);
+            let req = match body {
+                Some(val) => builder
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(val.to_string()))
+                    .unwrap(),
+                None => builder.body(Body::empty()).unwrap(),
+            };
+            let resp = app_clone.oneshot(req).await.unwrap();
+            let status = resp.status();
+            let headers = resp.headers().clone();
+            let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+            let json_val: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            (status, headers, json_val)
+        }
+    };
+
+    let assert_sec_headers = |headers: &axum::http::HeaderMap| {
+        assert_eq!(
+            headers.get(header::X_CONTENT_TYPE_OPTIONS).and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        assert_eq!(
+            headers.get(header::X_FRAME_OPTIONS).and_then(|v| v.to_str().ok()),
+            Some("DENY")
+        );
+        assert_eq!(
+            headers.get(header::REFERRER_POLICY).and_then(|v| v.to_str().ok()),
+            Some("strict-origin-when-cross-origin")
+        );
+    };
+
+    // Health check always includes security headers and is NOT rate limited
+    let (st, h, _) = send_with_ip(Method::GET, "/api/health", "10.0.0.42", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_sec_headers(&h);
+
+    // First 3 requests from 10.0.0.42 pass rate limiter (401 because wrong password)
+    for _ in 0..3 {
+        let (st, h, _) = send_with_ip(
+            Method::POST,
+            "/api/auth/login",
+            "10.0.0.42",
+            Some(json!({ "username": "admin", "password": "wrong" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        assert_sec_headers(&h);
+    }
+
+    // 4th request from 10.0.0.42 -> 429 Too Many Requests + Retry-After + Vietnamese error + security headers
+    let (st, h, body) = send_with_ip(
+        Method::POST,
+        "/api/auth/login",
+        "10.0.0.42",
+        Some(json!({ "username": "admin", "password": "wrong" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+    assert_sec_headers(&h);
+    let retry_after = h
+        .get(header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    assert!(retry_after >= 1);
+    assert!(body["error"].as_str().unwrap_or("").contains("Quá nhiều yêu cầu"));
+
+    // Public QR endpoint also rate-limited for same IP
+    let (st, h, _) = send_with_ip(Method::GET, "/api/public/qr/any-token/menu", "10.0.0.42", None).await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+    assert_sec_headers(&h);
+
+    // Different IP is unaffected
+    let (st, h, _) = send_with_ip(
+        Method::POST,
+        "/api/auth/login",
+        "10.0.0.99",
+        Some(json!({ "username": "admin", "password": "wrong" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert_sec_headers(&h);
+}

@@ -16,6 +16,8 @@ const SUBSCRIBED_EVENTS = [
   'shift.opened',
   'shift.closed',
   'shift.movement_created',
+  'qr_order.created',
+  'qr_order.reviewed',
 ] as const;
 
 export function useRealtimeEvents(

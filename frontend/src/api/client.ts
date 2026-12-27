@@ -93,6 +93,14 @@ import type {
   StaffProfileView,
   WorkScheduleRow,
   WorkShiftName,
+  ApproveQrOrderResponse,
+  BackupRecordView,
+  BackupVerifyResponse,
+  PublicQrMenuResponse,
+  PublicQrOrderStatusResponse,
+  QrOrderRequestView,
+  QrOrderStatus,
+  SystemInfoResponse,
 } from '../types';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
@@ -181,6 +189,34 @@ async function request<T>(
 
   if (res.status === 204) {
     return undefined as T;
+  }
+
+  return (await res.json()) as T;
+}
+
+async function publicRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      headers: {
+        'Content-Type': 'application/json',
+        ...((init?.headers as Record<string, string> | undefined) ?? {}),
+      },
+    });
+  } catch {
+    throw new ApiError(0, 'Không thể kết nối đến máy chủ. Vui lòng kiểm tra Wi-Fi quán.');
+  }
+
+  if (!res.ok) {
+    let message = `Yêu cầu thất bại (${res.status})`;
+    try {
+      const body = (await res.json()) as { error?: string };
+      if (body.error) message = body.error;
+    } catch {
+      // ignore non-JSON body
+    }
+    throw new ApiError(res.status, message);
   }
 
   return (await res.json()) as T;
@@ -1072,4 +1108,98 @@ export const api = {
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return request<PayrollSummaryResponse>(`/hr/payroll-summary${suffix}`);
   },
+
+  // Phase 6: QR Order (Public Guest + Staff Queue)
+  getPublicQrMenu: (qrToken: string) =>
+    publicRequest<PublicQrMenuResponse>(`/public/qr/${encodeURIComponent(qrToken)}/menu`),
+
+  submitPublicQrOrder: (
+    qrToken: string,
+    payload: {
+      customer_name?: string;
+      customer_phone?: string;
+      notes?: string;
+      items: OrderItemInput[];
+    },
+  ) =>
+    publicRequest<QrOrderRequestView>(`/public/qr/${encodeURIComponent(qrToken)}/orders`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getPublicQrRequestStatus: (qrToken: string, requestId: string) =>
+    publicRequest<PublicQrOrderStatusResponse>(
+      `/public/qr/${encodeURIComponent(qrToken)}/requests/${encodeURIComponent(requestId)}`,
+    ),
+
+  rotateTableQrToken: (tableId: string) =>
+    request<CafeTable>(`/tables/${encodeURIComponent(tableId)}/qr-token/rotate`, {
+      method: 'POST',
+    }),
+
+  listQrOrders: (status?: QrOrderStatus) => {
+    const suffix = status ? `?status=${encodeURIComponent(status)}` : '';
+    return request<QrOrderRequestView[]>(`/qr-orders${suffix}`);
+  },
+
+  approveQrOrder: (id: string) =>
+    request<ApproveQrOrderResponse>(`/qr-orders/${encodeURIComponent(id)}/approve`, {
+      method: 'POST',
+    }),
+
+  rejectQrOrder: (id: string, reason: string) =>
+    request<QrOrderRequestView>(`/qr-orders/${encodeURIComponent(id)}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+
+  // Phase 6: System Info & Database Backups (Admin ONLY)
+  getSystemInfo: () => request<SystemInfoResponse>('/system/info'),
+
+  listBackups: () => request<BackupRecordView[]>('/system/backups'),
+
+  createBackup: (note?: string) =>
+    request<BackupRecordView>('/system/backups', {
+      method: 'POST',
+      body: JSON.stringify({ note: note ?? '' }),
+    }),
+
+  verifyBackup: (id: string) =>
+    request<BackupVerifyResponse>(`/system/backups/${encodeURIComponent(id)}/verify`, {
+      method: 'POST',
+    }),
+
+  downloadBackup: async (id: string, fallbackFilename: string): Promise<void> => {
+    const token = getStoredToken();
+    const res = await fetch(`${API_BASE}/system/backups/${encodeURIComponent(id)}/download`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      let message = `Tải bản sao lưu thất bại (${res.status})`;
+      try {
+        const body = (await res.json()) as { error?: string };
+        if (body.error) message = body.error;
+      } catch {
+        // ignore parse error
+      }
+      throw new ApiError(res.status, message);
+    }
+    const blob = await res.blob();
+    const cd = res.headers.get('Content-Disposition') || '';
+    const match = cd.match(/filename="([^"]+)"/);
+    const filename = match ? match[1] : fallbackFilename;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+
+  deleteBackup: (id: string) =>
+    request<void>(`/system/backups/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
 };

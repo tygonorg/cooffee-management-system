@@ -7,9 +7,11 @@ pub mod inventory;
 pub mod kds;
 pub mod menu;
 pub mod order;
+pub mod qr_order;
 pub mod reports;
 pub mod settings;
 pub mod shift;
+pub mod system;
 pub mod table;
 pub mod user;
 
@@ -93,6 +95,18 @@ pub use shift::{
     CashMovementEntry, CloseShiftRequest, CreateCashMovementRequest, CreateCashMovementResponse,
     CurrentShiftResponse, ListShiftsQuery, OpenShiftRequest, ShiftDetail, ShiftListResponse,
     ShiftRow, parse_and_total_denominations, validate_movement_type, validate_shift_status,
+};
+pub use qr_order::{
+    ApproveQrOrderResponse, ListQrOrdersQuery, PublicCategoryInfo, PublicModifierGroupInfo,
+    PublicModifierOptionInfo, PublicProductInfo, PublicQrMenuResponse,
+    PublicQrOrderStatusResponse, PublicStoreInfo, PublicTableInfo, PublicVariantInfo,
+    QrOrderItemSnapshot, QrOrderModifierSnapshot, QrOrderRequestRow, QrOrderRequestView,
+    RejectQrOrderRequest, SubmitPublicQrOrderRequest, generate_qr_token,
+    validate_qr_request_status,
+};
+pub use system::{
+    BackupRecordRow, BackupRecordView, BackupVerifyResponse, CreateBackupRequest,
+    SystemInfoResponse,
 };
 pub use table::{
     CafeTableRow, CafeTableWithOrder, CreateTableRequest, CreateZoneRequest, ListTablesQuery,

@@ -9,10 +9,12 @@ pub mod kds;
 pub mod menu;
 pub mod orders;
 pub mod promotions;
+pub mod qr_orders;
 pub mod recipes;
 pub mod reports;
 pub mod settings;
 pub mod shifts;
+pub mod backups;
 pub mod suppliers;
 pub mod tables;
 pub mod time;
@@ -88,6 +90,7 @@ impl DbPool {
                 sqlx::migrate!("./migrations/postgres").run(pool).await?;
             }
         }
+        self.ensure_all_tables_have_qr_tokens().await?;
         Ok(())
     }
 

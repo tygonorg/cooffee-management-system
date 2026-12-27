@@ -18,23 +18,23 @@ use crate::{
     },
 };
 
-struct PreparedOrderItem {
-    product_id: String,
-    variant_id: Option<String>,
-    product_name_snapshot: String,
-    variant_name_snapshot: String,
-    unit_price: i64,
-    quantity: i32,
-    line_total: i64,
-    notes: String,
-    modifiers: Vec<PreparedModifier>,
+pub(crate) struct PreparedOrderItem {
+    pub(crate) product_id: String,
+    pub(crate) variant_id: Option<String>,
+    pub(crate) product_name_snapshot: String,
+    pub(crate) variant_name_snapshot: String,
+    pub(crate) unit_price: i64,
+    pub(crate) quantity: i32,
+    pub(crate) line_total: i64,
+    pub(crate) notes: String,
+    pub(crate) modifiers: Vec<PreparedModifier>,
 }
 
-struct PreparedModifier {
-    modifier_option_id: String,
-    group_name_snapshot: String,
-    option_name_snapshot: String,
-    price_adjustment: i64,
+pub(crate) struct PreparedModifier {
+    pub(crate) modifier_option_id: String,
+    pub(crate) group_name_snapshot: String,
+    pub(crate) option_name_snapshot: String,
+    pub(crate) price_adjustment: i64,
 }
 
 struct ValidatedPayment {
@@ -49,7 +49,7 @@ impl DbPool {
     // ------------------------------------------------------------------
     // Prepare order item snapshots from live menu
     // ------------------------------------------------------------------
-    async fn prepare_order_items(&self, inputs: &[OrderItemInput]) -> AppResult<Vec<PreparedOrderItem>> {
+    pub(crate) async fn prepare_order_items(&self, inputs: &[OrderItemInput]) -> AppResult<Vec<PreparedOrderItem>> {
         if inputs.is_empty() {
             return Ok(Vec::new());
         }
@@ -2569,7 +2569,7 @@ fn next_monotonic_ts(prev_max: Option<DateTime<Utc>>, candidate: DateTime<Utc>) 
     }
 }
 
-async fn next_invoice_number_sqlite(
+pub(crate) async fn next_invoice_number_sqlite(
     tx: &mut Transaction<'_, Sqlite>,
     prefix: &str,
 ) -> AppResult<String> {
@@ -2590,7 +2590,7 @@ async fn next_invoice_number_sqlite(
     Ok(format!("{}{:04}", prefix, next_seq))
 }
 
-async fn next_invoice_number_pg(
+pub(crate) async fn next_invoice_number_pg(
     tx: &mut Transaction<'_, Postgres>,
     prefix: &str,
 ) -> AppResult<String> {
@@ -2643,7 +2643,7 @@ async fn ledger_head_pg(tx: &mut Transaction<'_, Postgres>) -> AppResult<(i64, O
     Ok((balance, last_ts))
 }
 
-async fn insert_prepared_items_sqlite(
+pub(crate) async fn insert_prepared_items_sqlite(
     tx: &mut Transaction<'_, Sqlite>,
     order_id: &str,
     items: &[PreparedOrderItem],
@@ -2691,7 +2691,7 @@ async fn insert_prepared_items_sqlite(
     Ok(())
 }
 
-async fn insert_prepared_items_pg(
+pub(crate) async fn insert_prepared_items_pg(
     tx: &mut Transaction<'_, Postgres>,
     order_id: &str,
     items: &[PreparedOrderItem],
@@ -2940,7 +2940,7 @@ async fn apply_payments_pg(
     Ok(())
 }
 
-async fn recompute_order_totals_sqlite(
+pub(crate) async fn recompute_order_totals_sqlite(
     tx: &mut Transaction<'_, Sqlite>,
     order_id: &str,
     now: DateTime<Utc>,
@@ -3030,7 +3030,7 @@ async fn recompute_order_totals_sqlite(
     Ok(())
 }
 
-async fn recompute_order_totals_pg(
+pub(crate) async fn recompute_order_totals_pg(
     tx: &mut Transaction<'_, Postgres>,
     order_id: &str,
     now: DateTime<Utc>,
