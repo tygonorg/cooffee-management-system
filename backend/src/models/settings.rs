@@ -17,6 +17,10 @@ pub struct StoreSettings {
     pub receipt_paper_width: String,
     pub receipt_footer: String,
     pub timezone: String,
+    pub loyalty_earn_vnd_per_point: i32,
+    pub loyalty_redeem_vnd_per_point: i32,
+    pub loyalty_silver_threshold: i64,
+    pub loyalty_gold_threshold: i64,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -39,4 +43,12 @@ pub struct UpdateStoreSettingsRequest {
     #[serde(default)]
     pub receipt_footer: String,
     pub timezone: String,
+    #[serde(default)]
+    pub loyalty_earn_vnd_per_point: Option<i32>,
+    #[serde(default)]
+    pub loyalty_redeem_vnd_per_point: Option<i32>,
+    #[serde(default)]
+    pub loyalty_silver_threshold: Option<i64>,
+    #[serde(default)]
+    pub loyalty_gold_threshold: Option<i64>,
 }

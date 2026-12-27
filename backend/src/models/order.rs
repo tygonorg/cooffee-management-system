@@ -72,15 +72,33 @@ pub fn compute_order_totals(
     discount_value: i64,
     vat_percent: i32,
 ) -> (i64, i64, i64) {
-    let discount_amount = match discount_type {
+    let (manual_disc, vat_amount, total_amount) =
+        compute_order_totals_with_crm(subtotal, discount_type, discount_value, 0, 0, vat_percent);
+    (manual_disc, vat_amount, total_amount)
+}
+
+pub fn compute_order_totals_with_crm(
+    subtotal: i64,
+    discount_type: &str,
+    discount_value: i64,
+    promotion_discount_amount: i64,
+    points_discount_amount: i64,
+    vat_percent: i32,
+) -> (i64, i64, i64) {
+    let manual_discount_amount = match discount_type {
         "percent" => (subtotal.saturating_mul(discount_value.clamp(0, 100)) + 50) / 100,
         "fixed" => discount_value.clamp(0, subtotal),
         _ => 0,
     };
-    let after_discount = subtotal.saturating_sub(discount_amount);
-    let vat_amount = (after_discount.saturating_mul(i64::from(vat_percent.clamp(0, 100))) + 50) / 100;
-    let total_amount = after_discount.saturating_add(vat_amount);
-    (discount_amount, vat_amount, total_amount)
+    let total_discount = subtotal.min(
+        manual_discount_amount
+            .saturating_add(promotion_discount_amount.max(0))
+            .saturating_add(points_discount_amount.max(0)),
+    );
+    let taxable = subtotal.saturating_sub(total_discount);
+    let vat_amount = (taxable.saturating_mul(i64::from(vat_percent.clamp(0, 100))) + 50) / 100;
+    let total_amount = taxable.saturating_add(vat_amount);
+    (manual_discount_amount, vat_amount, total_amount)
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
@@ -100,6 +118,17 @@ pub struct OrderRow {
     pub vat_percent: i32,
     pub vat_amount: i64,
     pub total_amount: i64,
+    pub customer_id: Option<String>,
+    pub customer_name: Option<String>,
+    pub customer_phone: Option<String>,
+    pub customer_tier: Option<String>,
+    pub promotion_id: Option<String>,
+    pub promotion_code_snapshot: Option<String>,
+    pub promotion_name: Option<String>,
+    pub promotion_discount_amount: i64,
+    pub points_redeemed: i64,
+    pub points_discount_amount: i64,
+    pub points_earned: i64,
     pub notes: String,
     pub created_by: Option<String>,
     pub created_by_name: Option<String>,
@@ -265,6 +294,14 @@ pub struct CreateOrderRequest {
     pub items: Vec<OrderItemInput>,
     #[serde(default)]
     pub payments: Vec<PaymentInput>,
+    #[serde(default)]
+    pub customer_id: Option<String>,
+    #[serde(default)]
+    pub promotion_id: Option<String>,
+    #[serde(default)]
+    pub promotion_code: Option<String>,
+    #[serde(default)]
+    pub points_to_redeem: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -276,6 +313,18 @@ pub struct UpdateOrderRequest {
     pub discount_type: Option<String>,
     pub discount_value: Option<i64>,
     pub notes: Option<String>,
+    #[serde(default)]
+    pub customer_id: Option<String>,
+    #[serde(default)]
+    pub clear_customer: Option<bool>,
+    #[serde(default)]
+    pub promotion_id: Option<String>,
+    #[serde(default)]
+    pub promotion_code: Option<String>,
+    #[serde(default)]
+    pub clear_promotion: Option<bool>,
+    #[serde(default)]
+    pub points_to_redeem: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -295,6 +344,18 @@ pub struct PayOrderRequest {
     pub discount_type: Option<String>,
     pub discount_value: Option<i64>,
     pub notes: Option<String>,
+    #[serde(default)]
+    pub customer_id: Option<String>,
+    #[serde(default)]
+    pub clear_customer: Option<bool>,
+    #[serde(default)]
+    pub promotion_id: Option<String>,
+    #[serde(default)]
+    pub promotion_code: Option<String>,
+    #[serde(default)]
+    pub clear_promotion: Option<bool>,
+    #[serde(default)]
+    pub points_to_redeem: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]

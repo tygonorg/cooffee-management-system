@@ -1,15 +1,18 @@
 import type {
   CashLedgerEntryType,
   CashMovementType,
+  CustomerTier,
   FundSource,
   InventoryTxType,
   KitchenStatus,
+  LoyaltyTxType,
   OrderChannel,
   OrderStatus,
   PaymentMethod,
   PoPaymentStatus,
   PoStatus,
   ProductStatus,
+  PromoType,
   TableStatus,
   UserRole,
 } from '../types';
@@ -206,6 +209,13 @@ export const AUDIT_ACTION_LABELS: Record<string, { label: string; color: string 
   'inventory.waste': { label: 'Xuất hủy / hao hụt kho', color: 'bg-rose-50 text-rose-700 ring-rose-200' },
   'stocktake.create': { label: 'Kiểm kho định kỳ', color: 'bg-violet-50 text-violet-700 ring-violet-200' },
   'recipe.update': { label: 'Cập nhật công thức BOM', color: 'bg-roast-100 text-roast-800 ring-roast-300' },
+  'customer.create': { label: 'Thêm khách hàng', color: 'bg-sky-50 text-sky-700 ring-sky-200' },
+  'customer.update': { label: 'Cập nhật khách hàng', color: 'bg-amber-50 text-amber-800 ring-amber-200' },
+  'customer.adjust_points': { label: 'Điều chỉnh điểm khách', color: 'bg-violet-50 text-violet-700 ring-violet-200' },
+  'promotion.create': { label: 'Tạo khuyến mãi', color: 'bg-emerald-50 text-emerald-700 ring-emerald-200' },
+  'promotion.update': { label: 'Sửa khuyến mãi', color: 'bg-amber-50 text-amber-800 ring-amber-200' },
+  'promotion.delete': { label: 'Xóa khuyến mãi', color: 'bg-rose-50 text-rose-700 ring-rose-200' },
+  'promotion.deactivate': { label: 'Ngừng kích hoạt KM', color: 'bg-orange-50 text-orange-800 ring-orange-200' },
 };
 
 export const ENTITY_TYPE_LABELS: Record<string, string> = {
@@ -224,6 +234,49 @@ export const ENTITY_TYPE_LABELS: Record<string, string> = {
   purchase_order: 'Phiếu nhập hàng',
   ingredient: 'Nguyên liệu',
   stocktake: 'Phiếu kiểm kho',
+  customer: 'Khách hàng',
+  promotion: 'Khuyến mãi',
+};
+
+export const CUSTOMER_TIER_META: Record<
+  CustomerTier,
+  { label: string; badgeClass: string; chipClass: string }
+> = {
+  member: {
+    label: 'Thành viên',
+    badgeClass: 'bg-slate-100 text-slate-700 ring-1 ring-slate-200',
+    chipClass: 'bg-slate-100 text-slate-700',
+  },
+  silver: {
+    label: 'Hạng Bạc',
+    badgeClass: 'bg-sky-50 text-sky-800 ring-1 ring-sky-200',
+    chipClass: 'bg-sky-100 text-sky-800',
+  },
+  gold: {
+    label: 'Hạng Vàng',
+    badgeClass: 'bg-amber-100 text-amber-900 ring-1 ring-amber-300',
+    chipClass: 'bg-amber-200 text-amber-950',
+  },
+};
+
+export const LOYALTY_TX_TYPE_META: Record<
+  LoyaltyTxType,
+  { label: string; badgeClass: string }
+> = {
+  earn: { label: 'Tích điểm', badgeClass: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200' },
+  redeem: { label: 'Đổi điểm', badgeClass: 'bg-sky-50 text-sky-700 ring-1 ring-sky-200' },
+  refund_restore: { label: 'Hoàn điểm đã đổi', badgeClass: 'bg-teal-50 text-teal-700 ring-1 ring-teal-200' },
+  refund_clawback: { label: 'Thu hồi điểm tích', badgeClass: 'bg-rose-50 text-rose-700 ring-1 ring-rose-200' },
+  manual_adjust: { label: 'Điều chỉnh tay', badgeClass: 'bg-violet-50 text-violet-700 ring-1 ring-violet-200' },
+};
+
+export const PROMO_TYPE_META: Record<
+  PromoType,
+  { label: string; badgeClass: string }
+> = {
+  voucher: { label: 'Voucher', badgeClass: 'bg-roast-100 text-roast-800 ring-1 ring-roast-300' },
+  happy_hour: { label: 'Happy Hour', badgeClass: 'bg-amber-50 text-amber-800 ring-1 ring-amber-200' },
+  combo: { label: 'Combo', badgeClass: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200' },
 };
 
 export const PO_STATUS_META: Record<PoStatus, { label: string; badgeClass: string }> = {

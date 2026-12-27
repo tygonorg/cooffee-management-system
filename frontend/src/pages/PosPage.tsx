@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
   AlertTriangle,
+  Award,
   CheckCircle2,
   Clock,
   Coffee,
@@ -15,7 +16,11 @@ import {
   Save,
   Search,
   ShoppingBag,
+  Sparkles,
+  Tag,
   Trash2,
+  UserCheck,
+  UserPlus,
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
@@ -24,14 +29,16 @@ import { PosItemModal, type ConfiguredCartSelection } from '../components/PosIte
 import { PaymentModal } from '../components/PaymentModal';
 import { ThermalReceipt } from '../components/ThermalReceipt';
 import type {
+  Customer,
   DiscountType,
+  EvaluatedPromotion,
   OrderChannel,
   OrderDetail,
   OrderItemInput,
   PaymentInput,
   Product,
 } from '../types';
-import { CHANNEL_META, formatVnd } from '../utils/format';
+import { CHANNEL_META, CUSTOMER_TIER_META, PROMO_TYPE_META, formatVnd } from '../utils/format';
 
 interface DraftLine {
   localId: string;
@@ -52,19 +59,25 @@ function computeTotals(
   subtotal: number,
   discountType: DiscountType,
   discountValue: number,
+  promoDiscountAmount: number,
+  pointsDiscountAmount: number,
   vatPercent: number,
 ) {
   const safeVal = Math.max(0, Math.round(discountValue || 0));
-  const discountAmount =
+  const manualDiscountAmount =
     discountType === 'percent'
       ? Math.floor((subtotal * Math.min(100, safeVal) + 50) / 100)
       : discountType === 'fixed'
         ? Math.min(subtotal, safeVal)
         : 0;
-  const afterDiscount = Math.max(0, subtotal - discountAmount);
-  const vatAmount = Math.floor((afterDiscount * vatPercent + 50) / 100);
-  const totalAmount = afterDiscount + vatAmount;
-  return { discountAmount, vatAmount, totalAmount };
+  const totalDiscount = Math.min(
+    subtotal,
+    manualDiscountAmount + Math.max(0, promoDiscountAmount) + Math.max(0, pointsDiscountAmount),
+  );
+  const taxable = Math.max(0, subtotal - totalDiscount);
+  const vatAmount = Math.floor((taxable * vatPercent + 50) / 100);
+  const totalAmount = taxable + vatAmount;
+  return { discountAmount: manualDiscountAmount, vatAmount, totalAmount };
 }
 
 export function PosPage() {
@@ -86,6 +99,18 @@ export function PosPage() {
   const [discountValue, setDiscountValue] = useState<number>(0);
   const [notes, setNotes] = useState<string>('');
   const [draftLines, setDraftLines] = useState<DraftLine[]>([]);
+
+  // Phase 4: CRM, Loyalty & Promotions state
+  const [phoneQuery, setPhoneQuery] = useState('');
+  const [attachedCustomer, setAttachedCustomer] = useState<Customer | null>(null);
+  const [lookupBusy, setLookupBusy] = useState(false);
+  const [lookupMsg, setLookupMsg] = useState<string | null>(null);
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [quickAddName, setQuickAddName] = useState('');
+  const [voucherInput, setVoucherInput] = useState('');
+  const [appliedVoucherCode, setAppliedVoucherCode] = useState('');
+  const [selectedPromoId, setSelectedPromoId] = useState<string | null>(null);
+  const [pointsToRedeem, setPointsToRedeem] = useState<number>(0);
 
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
   const [paymentError, setPaymentError] = useState<string | null>(null);
@@ -178,6 +203,22 @@ export function PosPage() {
       setDiscountType(loadedOrder.discount_type);
       setDiscountValue(loadedOrder.discount_value);
       setNotes(loadedOrder.notes);
+      setSelectedPromoId(loadedOrder.promotion_id);
+      setPointsToRedeem(loadedOrder.points_redeemed || 0);
+      if (loadedOrder.customer_id) {
+        api
+          .getCustomer(loadedOrder.customer_id)
+          .then((cd) => {
+            setAttachedCustomer(cd);
+            setPhoneQuery(cd.phone);
+          })
+          .catch(() => {
+            setAttachedCustomer(null);
+          });
+      } else {
+        setAttachedCustomer(null);
+        setPhoneQuery('');
+      }
     }
   }, [loadedOrder]);
 
@@ -189,6 +230,8 @@ export function PosPage() {
     void queryClient.invalidateQueries({ queryKey: ['overview'] });
     void queryClient.invalidateQueries({ queryKey: ['current-shift'] });
     void queryClient.invalidateQueries({ queryKey: ['kds-queue'] });
+    void queryClient.invalidateQueries({ queryKey: ['customers'] });
+    void queryClient.invalidateQueries({ queryKey: ['promotions'] });
   };
 
   const resetCart = () => {
@@ -200,6 +243,15 @@ export function PosPage() {
     setChannel('take_away');
     setTableId('');
     setPaymentError(null);
+    setPhoneQuery('');
+    setAttachedCustomer(null);
+    setLookupMsg(null);
+    setQuickAddOpen(false);
+    setQuickAddName('');
+    setVoucherInput('');
+    setAppliedVoucherCode('');
+    setSelectedPromoId(null);
+    setPointsToRedeem(0);
     setSearchParams({});
   };
 
@@ -263,6 +315,11 @@ export function PosPage() {
           discount_type: discountType,
           discount_value: discountValue,
           notes,
+          customer_id: attachedCustomer?.id ?? null,
+          clear_customer: !attachedCustomer,
+          promotion_id: selectedPromoId ?? null,
+          clear_promotion: !selectedPromoId,
+          points_to_redeem: attachedCustomer ? pointsToRedeem : 0,
         });
       }
       return api.createOrder({
@@ -280,6 +337,9 @@ export function PosPage() {
           notes: l.notes,
         })),
         payments: [],
+        customer_id: attachedCustomer?.id ?? null,
+        promotion_id: selectedPromoId ?? null,
+        points_to_redeem: attachedCustomer ? pointsToRedeem : 0,
       });
     },
     onSuccess: (saved) => {
@@ -308,6 +368,11 @@ export function PosPage() {
           discount_type: discountType,
           discount_value: discountValue,
           notes,
+          customer_id: attachedCustomer?.id ?? null,
+          clear_customer: !attachedCustomer,
+          promotion_id: selectedPromoId ?? null,
+          clear_promotion: !selectedPromoId,
+          points_to_redeem: attachedCustomer ? pointsToRedeem : 0,
         });
       }
       return api.createOrder({
@@ -325,6 +390,9 @@ export function PosPage() {
           notes: l.notes,
         })),
         payments,
+        customer_id: attachedCustomer?.id ?? null,
+        promotion_id: selectedPromoId ?? null,
+        points_to_redeem: attachedCustomer ? pointsToRedeem : 0,
       });
     },
     onSuccess: (paid) => {
@@ -408,12 +476,132 @@ export function PosPage() {
     ? (loadedOrder?.items.reduce((s, i) => s + i.quantity, 0) ?? 0)
     : draftLines.reduce((s, l) => s + l.quantity, 0);
 
+  const evalItems = useMemo(() => {
+    if (isEditingServerOrder && loadedOrder) {
+      return loadedOrder.items
+        .filter((i) => i.product_id)
+        .map((i) => ({ product_id: i.product_id!, quantity: i.quantity }));
+    }
+    return draftLines.map((l) => ({ product_id: l.productId, quantity: l.quantity }));
+  }, [isEditingServerOrder, loadedOrder, draftLines]);
+
+  const evalItemsKey = useMemo(
+    () =>
+      evalItems
+        .map((i) => `${i.product_id}:${i.quantity}`)
+        .sort()
+        .join('|'),
+    [evalItems],
+  );
+
+  const { data: promoEval } = useQuery({
+    queryKey: ['promo-eval', subtotal, evalItemsKey, appliedVoucherCode],
+    queryFn: () =>
+      api.evaluatePromotions({
+        items: evalItems,
+        subtotal,
+        code: appliedVoucherCode || undefined,
+      }),
+    enabled: subtotal > 0,
+    staleTime: 10_000,
+  });
+
+  const eligiblePromos: EvaluatedPromotion[] = subtotal > 0 ? (promoEval?.eligible ?? []) : [];
+  const selectedEvalPromo = eligiblePromos.find((ep) => ep.promotion.id === selectedPromoId) ?? null;
+  const promoDiscountAmount = selectedEvalPromo
+    ? selectedEvalPromo.discount_amount
+    : isEditingServerOrder && loadedOrder?.promotion_id === selectedPromoId && selectedPromoId
+      ? loadedOrder.promotion_discount_amount
+      : 0;
+
+  const redeemRate = store?.loyalty_redeem_vnd_per_point ?? 1000;
+  const earnRate = store?.loyalty_earn_vnd_per_point ?? 10000;
+  const effectivePoints = attachedCustomer
+    ? Math.max(0, Math.min(attachedCustomer.points_balance, Math.floor(pointsToRedeem || 0)))
+    : 0;
+  const pointsDiscountAmount = effectivePoints * redeemRate;
+
   const { discountAmount, vatAmount, totalAmount } = computeTotals(
     subtotal,
     discountType,
     discountValue,
+    promoDiscountAmount,
+    pointsDiscountAmount,
     vatPercent,
   );
+  const expectedEarnPoints =
+    attachedCustomer && earnRate > 0 && totalAmount > 0 ? Math.floor(totalAmount / earnRate) : 0;
+
+  const handleLookupCustomer = async () => {
+    const trimmed = phoneQuery.trim();
+    if (!trimmed) return;
+    setLookupBusy(true);
+    setLookupMsg(null);
+    setQuickAddOpen(false);
+    try {
+      const res = await api.lookupCustomer(trimmed);
+      if (res.customer) {
+        if (!res.customer.is_active) {
+          setLookupMsg('Tài khoản khách hàng này đang bị tạm khóa.');
+          setAttachedCustomer(null);
+        } else {
+          setAttachedCustomer(res.customer);
+          setPointsToRedeem(0);
+          setLookupMsg(null);
+        }
+      } else {
+        setAttachedCustomer(null);
+        setLookupMsg('Chưa tìm thấy SĐT này — bạn có thể thêm nhanh bên dưới.');
+        setQuickAddOpen(true);
+      }
+    } catch (err) {
+      setLookupMsg(err instanceof Error ? err.message : 'Lỗi tìm khách hàng.');
+    } finally {
+      setLookupBusy(false);
+    }
+  };
+
+  const quickCreateCustomerMut = useMutation({
+    mutationFn: () =>
+      api.createCustomer({ phone: phoneQuery.trim(), full_name: quickAddName.trim() }),
+    onSuccess: (created) => {
+      setAttachedCustomer(created);
+      setPhoneQuery(created.phone);
+      setQuickAddOpen(false);
+      setQuickAddName('');
+      setLookupMsg(null);
+      setPointsToRedeem(0);
+      void queryClient.invalidateQueries({ queryKey: ['customers'] });
+    },
+    onError: (err) => {
+      setLookupMsg(err instanceof Error ? err.message : 'Không thể tạo khách hàng.');
+    },
+  });
+
+  const handleApplyVoucher = () => {
+    const cleaned = voucherInput.trim().toUpperCase().replace(/\s+/g, '');
+    setAppliedVoucherCode(cleaned);
+    if (!cleaned && selectedEvalPromo?.promotion.promo_type === 'voucher') {
+      setSelectedPromoId(null);
+    }
+  };
+
+  useEffect(() => {
+    if (appliedVoucherCode && promoEval?.eligible) {
+      const match = promoEval.eligible.find(
+        (ep) => ep.promotion.promo_type === 'voucher' && ep.promotion.code === appliedVoucherCode,
+      );
+      if (match) {
+        setSelectedPromoId(match.promotion.id);
+      }
+    }
+  }, [appliedVoucherCode, promoEval]);
+
+  const maxUsefulPoints = useMemo(() => {
+    if (!attachedCustomer || redeemRate <= 0) return 0;
+    const afterManualAndPromo = Math.max(0, subtotal - discountAmount - promoDiscountAmount);
+    return Math.min(attachedCustomer.points_balance, Math.floor(afterManualAndPromo / redeemRate));
+  }, [attachedCustomer, redeemRate, subtotal, discountAmount, promoDiscountAmount]);
 
   const canCheckout = itemCount > 0;
   const invoiceLabel = loadedOrder?.invoice_number ?? 'HD-MOI';
@@ -905,8 +1093,190 @@ export function PosPage() {
               )}
             </div>
 
-            {/* Discount + Notes + Totals */}
+            {/* Customer (CRM) + Promotions + Loyalty + Discount + Notes + Totals */}
             <div className="space-y-3 border-t border-cream-200 bg-cream-50/50 p-4">
+              {/* Customer Lookup */}
+              <div className="rounded-xl border border-cream-200 bg-white p-2.5">
+                {attachedCustomer ? (
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="flex items-center gap-1.5 text-xs font-bold text-espresso-950">
+                          <UserCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                          <span className="truncate">{attachedCustomer.full_name}</span>
+                        </p>
+                        <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-espresso-600 tabular-nums">
+                          <span>{attachedCustomer.phone}</span>
+                          <span
+                            className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${CUSTOMER_TIER_META[attachedCustomer.tier].chipClass}`}
+                          >
+                            <Award className="h-2.5 w-2.5" />
+                            {CUSTOMER_TIER_META[attachedCustomer.tier].label}
+                          </span>
+                          <span className="font-bold text-roast-700">
+                            {attachedCustomer.points_balance} điểm
+                          </span>
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAttachedCustomer(null);
+                          setPointsToRedeem(0);
+                          setPhoneQuery('');
+                        }}
+                        className="rounded-lg px-2 py-1 text-[10px] font-bold text-rose-600 hover:bg-rose-50"
+                      >
+                        Bỏ
+                      </button>
+                    </div>
+
+                    {attachedCustomer.points_balance > 0 && redeemRate > 0 && (
+                      <div className="flex items-center gap-2 border-t border-cream-100 pt-2 text-[11px]">
+                        <Sparkles className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                        <span className="text-espresso-700">Đổi điểm:</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={attachedCustomer.points_balance}
+                          value={pointsToRedeem || ''}
+                          onChange={(e) =>
+                            setPointsToRedeem(
+                              Math.max(
+                                0,
+                                Math.min(
+                                  attachedCustomer.points_balance,
+                                  Number.parseInt(e.target.value || '0', 10),
+                                ),
+                              ),
+                            )
+                          }
+                          placeholder="0"
+                          className="w-16 rounded-lg border border-cream-300 px-2 py-1 text-xs font-bold tabular-nums outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setPointsToRedeem(maxUsefulPoints)}
+                          className="rounded-lg bg-amber-100 px-2 py-1 text-[10px] font-bold text-amber-900 hover:bg-amber-200"
+                        >
+                          Tối đa ({maxUsefulPoints})
+                        </button>
+                        {pointsDiscountAmount > 0 && (
+                          <span className="ml-auto font-bold text-emerald-700 tabular-nums">
+                            -{formatVnd(pointsDiscountAmount)}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={phoneQuery}
+                        onChange={(e) => {
+                          setPhoneQuery(e.target.value);
+                          setLookupMsg(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleLookupCustomer();
+                          }
+                        }}
+                        placeholder="SĐT khách hàng (tích/đổi điểm)…"
+                        className="flex-1 rounded-lg border border-cream-300 px-2.5 py-1.5 text-xs outline-none focus:border-roast-500"
+                      />
+                      <button
+                        type="button"
+                        disabled={lookupBusy || !phoneQuery.trim()}
+                        onClick={() => void handleLookupCustomer()}
+                        className="rounded-lg bg-espresso-900 px-2.5 py-1.5 text-[11px] font-bold text-cream-50 disabled:opacity-50"
+                      >
+                        {lookupBusy ? '…' : 'Tìm'}
+                      </button>
+                    </div>
+                    {lookupMsg && (
+                      <p className="text-[10.5px] font-medium text-amber-800">{lookupMsg}</p>
+                    )}
+                    {quickAddOpen && (
+                      <div className="flex gap-1.5 border-t border-cream-100 pt-2">
+                        <input
+                          type="text"
+                          value={quickAddName}
+                          onChange={(e) => setQuickAddName(e.target.value)}
+                          placeholder="Họ tên khách mới…"
+                          className="flex-1 rounded-lg border border-emerald-300 px-2.5 py-1 text-xs outline-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={!quickAddName.trim() || quickCreateCustomerMut.isPending}
+                          onClick={() => quickCreateCustomerMut.mutate()}
+                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-2.5 py-1 text-[11px] font-bold text-white disabled:opacity-50"
+                        >
+                          <UserPlus className="h-3 w-3" />
+                          Thêm
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Promotions (Voucher / Happy Hour / Combo) */}
+              <div className="space-y-1.5 rounded-xl border border-cream-200 bg-white p-2.5">
+                <div className="flex items-center gap-1.5">
+                  <Tag className="h-3.5 w-3.5 shrink-0 text-roast-600" />
+                  <input
+                    type="text"
+                    value={voucherInput}
+                    onChange={(e) => setVoucherInput(e.target.value.toUpperCase())}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleApplyVoucher();
+                      }
+                    }}
+                    placeholder="Nhập mã Voucher (VD: CHAOBAN15)"
+                    className="flex-1 rounded-lg border border-cream-300 px-2 py-1 font-mono text-[11px] font-bold uppercase outline-none focus:border-roast-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleApplyVoucher}
+                    className="rounded-lg bg-roast-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-roast-700"
+                  >
+                    Áp dụng
+                  </button>
+                </div>
+                {appliedVoucherCode && promoEval?.code_error && (
+                  <p className="text-[10.5px] font-medium text-rose-600">{promoEval.code_error}</p>
+                )}
+                {eligiblePromos.length > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {eligiblePromos.map((ep) => {
+                      const active = selectedPromoId === ep.promotion.id;
+                      return (
+                        <button
+                          key={ep.promotion.id}
+                          type="button"
+                          onClick={() =>
+                            setSelectedPromoId(active ? null : ep.promotion.id)
+                          }
+                          className={`rounded-lg px-2 py-1 text-[10.5px] font-bold tabular-nums transition ${
+                            active
+                              ? 'bg-emerald-700 text-white shadow-xs'
+                              : `${PROMO_TYPE_META[ep.promotion.promo_type].badgeClass} hover:opacity-80`
+                          }`}
+                        >
+                          {ep.promotion.code ?? ep.promotion.name}: -{formatVnd(ep.discount_amount)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
               <div className="grid grid-cols-12 gap-2">
                 <select
                   value={discountType}
@@ -917,9 +1287,9 @@ export function PosPage() {
                   }}
                   className="col-span-5 rounded-xl border border-cream-300 bg-white px-2.5 py-2 text-xs font-semibold text-espresso-900 outline-none"
                 >
-                  <option value="none">Không giảm</option>
-                  <option value="percent">Giảm (%)</option>
-                  <option value="fixed">Giảm (VNĐ)</option>
+                  <option value="none">Giảm tay: 0</option>
+                  <option value="percent">Giảm tay (%)</option>
+                  <option value="fixed">Giảm tay (₫)</option>
                 </select>
                 <input
                   type="number"
@@ -948,8 +1318,22 @@ export function PosPage() {
                 </div>
                 {discountAmount > 0 && (
                   <div className="flex justify-between text-emerald-700">
-                    <span>Giảm giá</span>
+                    <span>Giảm giá tay</span>
                     <span>-{formatVnd(discountAmount)}</span>
+                  </div>
+                )}
+                {promoDiscountAmount > 0 && (
+                  <div className="flex justify-between text-emerald-700">
+                    <span>
+                      KM ({selectedEvalPromo?.promotion.code ?? selectedEvalPromo?.promotion.name ?? 'Khuyến mãi'})
+                    </span>
+                    <span>-{formatVnd(promoDiscountAmount)}</span>
+                  </div>
+                )}
+                {pointsDiscountAmount > 0 && (
+                  <div className="flex justify-between text-sky-700">
+                    <span>Đổi {effectivePoints} điểm</span>
+                    <span>-{formatVnd(pointsDiscountAmount)}</span>
                   </div>
                 )}
                 {vatPercent > 0 && (
@@ -962,6 +1346,11 @@ export function PosPage() {
                   <span>Tổng cộng</span>
                   <span className="text-roast-700">{formatVnd(totalAmount)}</span>
                 </div>
+                {attachedCustomer && expectedEarnPoints > 0 && (
+                  <p className="text-right text-[10.5px] font-semibold text-emerald-700">
+                    Dự kiến tích +{expectedEarnPoints} điểm sau thanh toán
+                  </p>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-2.5 pt-1">

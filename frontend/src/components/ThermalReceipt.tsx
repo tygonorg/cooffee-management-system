@@ -3,6 +3,7 @@ import { Printer } from 'lucide-react';
 import type { OrderDetail, StoreSettings } from '../types';
 import {
   CHANNEL_META,
+  CUSTOMER_TIER_META,
   PAYMENT_METHOD_META,
   buildVietQrPreviewUrl,
   formatDateTimeVN,
@@ -136,6 +137,17 @@ export function ThermalReceipt({
               <span>{order.payments[0]?.cashier_name ?? order.created_by_name}</span>
             </div>
           )}
+          {order.customer_name && (
+            <div className="flex justify-between gap-2">
+              <span>Khách hàng:</span>
+              <span className="text-right font-semibold">
+                {order.customer_name}
+                {order.customer_tier
+                  ? ` (${CUSTOMER_TIER_META[order.customer_tier]?.label ?? order.customer_tier})`
+                  : ''}
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Items */}
@@ -185,6 +197,20 @@ export function ThermalReceipt({
               <span>-{formatVnd(order.discount_amount)}</span>
             </div>
           )}
+          {order.promotion_discount_amount > 0 && (
+            <div className="flex justify-between">
+              <span>
+                KM ({order.promotion_code_snapshot ?? order.promotion_name ?? 'Khuyến mãi'}):
+              </span>
+              <span>-{formatVnd(order.promotion_discount_amount)}</span>
+            </div>
+          )}
+          {order.points_discount_amount > 0 && (
+            <div className="flex justify-between">
+              <span>Đổi {order.points_redeemed} điểm:</span>
+              <span>-{formatVnd(order.points_discount_amount)}</span>
+            </div>
+          )}
           {order.vat_amount > 0 && (
             <div className="flex justify-between">
               <span>VAT ({order.vat_percent}%):</span>
@@ -195,6 +221,12 @@ export function ThermalReceipt({
             <span>TỔNG CỘNG:</span>
             <span>{formatVnd(order.total_amount)}</span>
           </div>
+          {order.points_earned > 0 && (
+            <div className="flex justify-between pt-0.5 text-[0.92em] font-semibold">
+              <span>Điểm tích lũy hóa đơn:</span>
+              <span>+{order.points_earned} điểm</span>
+            </div>
+          )}
         </div>
 
         {/* Payments */}

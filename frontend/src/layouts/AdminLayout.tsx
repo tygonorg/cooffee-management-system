@@ -95,6 +95,12 @@ const OPERATIONS_NAV_ITEMS: NavItem[] = [
     icon: <Truck className="h-[18px] w-[18px]" />,
     roles: ['admin', 'manager'],
   },
+  {
+    to: '/crm',
+    label: 'Khách hàng & KM',
+    icon: <HeartHandshake className="h-[18px] w-[18px]" />,
+    roles: ['admin', 'manager', 'cashier'],
+  },
 ];
 
 const SYSTEM_NAV_ITEMS: NavItem[] = [
@@ -119,13 +125,6 @@ const SYSTEM_NAV_ITEMS: NavItem[] = [
 ];
 
 const ROADMAP_NAV_ITEMS: NavItem[] = [
-  {
-    to: '/roadmap/crm',
-    label: 'Khách hàng & KM',
-    icon: <HeartHandshake className="h-[17px] w-[17px]" />,
-    roles: ['admin', 'manager', 'cashier'],
-    phase: 'P4',
-  },
   {
     to: '/roadmap/finance',
     label: 'Sổ quỹ & Báo cáo P&L',
@@ -171,6 +170,10 @@ const ROUTE_TITLES: Record<string, { title: string; subtitle: string }> = {
   '/suppliers': {
     title: 'Nhà cung cấp & Công nợ phải trả',
     subtitle: 'Hồ sơ NCC, thông tin VietQR, theo dõi phiếu nhập nợ & thanh toán công nợ từng đợt',
+  },
+  '/crm': {
+    title: 'Khách hàng (CRM), Tích điểm & Khuyến mãi',
+    subtitle: 'Hồ sơ thành viên, hạng Bạc/Vàng, lịch sử điểm, Voucher, Happy Hour & Combo',
   },
   '/users': {
     title: 'Nhân sự & Tài khoản',
@@ -258,7 +261,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
               {settings?.store_name ?? 'Cà Phê Mộc'}
             </p>
             <p className="text-[11px] font-medium text-espresso-300">
-              Vận hành · Phase 3
+              Vận hành · Phase 4
             </p>
           </div>
         </div>
@@ -275,7 +278,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
       {/* Navigation */}
       <nav className="flex-1 overflow-y-auto px-3 py-4">
         <p className="mb-2 px-3 text-[10px] font-semibold tracking-wider text-espresso-400 uppercase">
-          Vận hành quán (Phase 1–3)
+          Vận hành quán (Phase 1–4)
         </p>
         <div className="space-y-1">
           {visibleOps.map((item) => (
@@ -324,7 +327,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
         )}
 
         <p className="mt-5 mb-2 px-3 text-[10px] font-semibold tracking-wider text-espresso-400 uppercase">
-          Lộ trình (Phase 4–5)
+          Lộ trình (Phase 5)
         </p>
         <div className="space-y-0.5">
           {visibleRoadmap.map((item) => (

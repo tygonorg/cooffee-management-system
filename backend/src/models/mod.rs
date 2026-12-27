@@ -1,5 +1,6 @@
 pub mod audit;
 pub mod common;
+pub mod crm;
 pub mod inventory;
 pub mod kds;
 pub mod menu;
@@ -11,6 +12,17 @@ pub mod user;
 
 pub use audit::{AuditLogEntry, AuditLogListResponse, AuditLogQuery, NewAuditLog};
 pub use common::{HealthResponse, OverviewResponse};
+pub use crm::{
+    AdjustPointsRequest, AdjustPointsResponse, ComboItemRequirement, ComboItemView,
+    CreateCustomerRequest, CreatePromotionRequest, Customer, CustomerDetail, CustomerListResponse,
+    CustomerLookupResponse, CustomerRecentOrder, CustomerSummaryStats, DeletePromotionResponse,
+    EvaluatePromotionsRequest, EvaluatePromotionsResponse, EvaluatedPromotion, FavoriteProductItem,
+    ListCustomersQuery, ListPromotionsQuery, LookupCustomerQuery, LoyaltyTransactionEntry,
+    PromotionRow, PromotionView, UpdateCustomerRequest, UpdatePromotionRequest,
+    compute_promotion_discount, derive_customer_tier, is_within_happy_hour, normalize_phone,
+    parse_combo_items_json, validate_birthday, validate_customer_tier, validate_hhmm,
+    validate_phone, validate_promo_discount_type, validate_promo_type,
+};
 pub use inventory::{
     CancelPurchaseOrderRequest, CreateIngredientRequest, CreatePurchaseOrderRequest,
     CreateStocktakeRequest, CreateSupplierPaymentRequest, CreateSupplierRequest,
@@ -48,8 +60,9 @@ pub use order::{
     OrderListResponse, OrderRow, PayOrderRequest, PaymentInput, PaymentMethodBreakdown,
     PaymentRecord, RefundOrderRequest, SalesSummaryResponse, SplitOrderResponse,
     TableMergeResponse, TableTransferResponse, TopProductSummary, UpdateOrderItemRequest,
-    UpdateOrderRequest, VALID_LEDGER_ENTRY_TYPES, compute_order_totals, validate_channel,
-    validate_discount, validate_order_status, validate_payment_method,
+    UpdateOrderRequest, VALID_LEDGER_ENTRY_TYPES, compute_order_totals,
+    compute_order_totals_with_crm, validate_channel, validate_discount, validate_order_status,
+    validate_payment_method,
 };
 pub use settings::{StoreSettings, UpdateStoreSettingsRequest, VALID_PAPER_WIDTHS};
 pub use shift::{

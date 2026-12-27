@@ -5,15 +5,16 @@ use sqlx::{Postgres, QueryBuilder, Sqlite, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    db::{DbPool, recipes, time},
+    db::{DbPool, crm, promotions, recipes, time},
     error::{AppError, AppResult},
     models::{
         AddOrderItemsRequest, CancelOrderRequest, CashLedgerEntry, CreateOrderRequest,
         ListOrdersQuery, OrderDetail, OrderItemDetail, OrderItemInput, OrderItemModifier,
         OrderItemRow, OrderListItem, OrderListResponse, OrderRow, PayOrderRequest, PaymentInput,
         PaymentRecord, RefundOrderRequest, SplitOrderRequest, SplitOrderResponse,
-        UpdateOrderItemRequest, UpdateOrderRequest, compute_order_totals, validate_channel,
-        validate_discount, validate_order_status, validate_payment_method,
+        UpdateOrderItemRequest, UpdateOrderRequest, compute_order_totals_with_crm,
+        compute_promotion_discount, parse_combo_items_json, validate_channel, validate_discount,
+        validate_order_status, validate_payment_method,
     },
 };
 
@@ -235,40 +236,115 @@ impl DbPool {
         let settings = self.get_store_settings(default_timezone).await?;
         let vat_percent = settings.vat_percent;
 
+        let req_customer_id = req
+            .customer_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let req_promo_id = req
+            .promotion_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let req_promo_code = req
+            .promotion_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let points_to_redeem = req.points_to_redeem.unwrap_or(0);
+        if points_to_redeem < 0 {
+            return Err(AppError::BadRequest(
+                "Số điểm đổi không được âm.".to_string(),
+            ));
+        }
+        if points_to_redeem > 0 && req_customer_id.is_none() {
+            return Err(AppError::BadRequest(
+                "Vui lòng gắn khách hàng trước khi đổi điểm tích lũy.".to_string(),
+            ));
+        }
+
         let subtotal: i64 = prepared_items.iter().map(|i| i.line_total).sum();
-        let (discount_amount, vat_amount, total_amount) =
-            compute_order_totals(subtotal, &discount_type, discount_value, vat_percent);
+        let mut item_qty: HashMap<String, i32> = HashMap::new();
+        for it in &prepared_items {
+            *item_qty.entry(it.product_id.clone()).or_insert(0) += it.quantity;
+        }
 
         let pay_now = !req.payments.is_empty();
-        let validated_payments = if pay_now {
-            if prepared_items.is_empty() {
-                return Err(AppError::BadRequest(
-                    "Không thể thanh toán đơn hàng chưa có món.".to_string(),
-                ));
-            }
-            validate_payments(&req.payments, total_amount)?
-        } else {
-            Vec::new()
-        };
+        if pay_now && prepared_items.is_empty() {
+            return Err(AppError::BadRequest(
+                "Không thể thanh toán đơn hàng chưa có món.".to_string(),
+            ));
+        }
 
         let now = Utc::now();
         let prefix = time::format_invoice_date_prefix(now, &settings.timezone);
         let order_id = Uuid::new_v4().to_string();
         let initial_status = if pay_now { "paid" } else { "open" };
         let paid_at = if pay_now { Some(now) } else { None };
+        let needs_crm_lock = req_customer_id.is_some()
+            || req_promo_id.is_some()
+            || req_promo_code.is_some();
 
         match self {
             Self::Sqlite(pool) => {
                 let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
                 let invoice_number = next_invoice_number_sqlite(&mut tx, &prefix).await?;
 
+                let points_discount_amount = if let Some(ref cid) = req_customer_id {
+                    crm::check_customer_for_order_sqlite(
+                        &mut tx,
+                        cid,
+                        points_to_redeem,
+                        settings.loyalty_redeem_vnd_per_point,
+                    )
+                    .await?
+                } else {
+                    0
+                };
+
+                let (resolved_promo_id, resolved_promo_code, promo_discount_amount) =
+                    match promotions::resolve_and_validate_promo_sqlite(
+                        &mut tx,
+                        req_promo_id.as_deref(),
+                        req_promo_code.as_deref(),
+                        &item_qty,
+                        subtotal,
+                        now,
+                        &settings.timezone,
+                    )
+                    .await?
+                    {
+                        Some((p, disc)) => (Some(p.id), p.code.or(Some(p.name)), disc),
+                        None => (None, None, 0),
+                    };
+
+                let (discount_amount, vat_amount, total_amount) = compute_order_totals_with_crm(
+                    subtotal,
+                    &discount_type,
+                    discount_value,
+                    promo_discount_amount,
+                    points_discount_amount,
+                    vat_percent,
+                );
+
+                let validated_payments = if pay_now {
+                    validate_payments(&req.payments, total_amount)?
+                } else {
+                    Vec::new()
+                };
+
                 sqlx::query(
                     "INSERT INTO orders (
                         id, invoice_number, channel, delivery_source, table_id, status,
                         subtotal, discount_type, discount_value, discount_amount,
-                        vat_percent, vat_amount, total_amount, notes, created_by,
-                        paid_at, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        vat_percent, vat_amount, total_amount,
+                        customer_id, promotion_id, promotion_code_snapshot,
+                        promotion_discount_amount, points_redeemed, points_discount_amount, points_earned,
+                        notes, created_by, paid_at, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)",
                 )
                 .bind(&order_id)
                 .bind(&invoice_number)
@@ -283,6 +359,12 @@ impl DbPool {
                 .bind(vat_percent)
                 .bind(vat_amount)
                 .bind(total_amount)
+                .bind(&req_customer_id)
+                .bind(&resolved_promo_id)
+                .bind(&resolved_promo_code)
+                .bind(promo_discount_amount)
+                .bind(points_to_redeem)
+                .bind(points_discount_amount)
                 .bind(req.notes.trim())
                 .bind(actor_id)
                 .bind(paid_at)
@@ -311,6 +393,23 @@ impl DbPool {
                         now,
                     )
                     .await?;
+                    if let Some(ref pid) = resolved_promo_id {
+                        promotions::increment_promo_usage_sqlite(&mut tx, pid, now).await?;
+                    }
+                    if let Some(ref cid) = req_customer_id {
+                        crm::apply_loyalty_on_pay_sqlite(
+                            &mut tx,
+                            &order_id,
+                            &invoice_number,
+                            cid,
+                            points_to_redeem,
+                            total_amount,
+                            &settings,
+                            actor_id,
+                            now,
+                        )
+                        .await?;
+                    }
                     if let Some(ref tid) = table_id {
                         sync_table_status_sqlite(&mut tx, tid, now).await?;
                     }
@@ -326,16 +425,83 @@ impl DbPool {
             }
             Self::Postgres(pool) => {
                 let mut tx = pool.begin().await?;
-                // Lock 71001 is acquired inside next_invoice_number_pg before reading max invoice_number
+                // Strict global lock order: 71001 < 71002 < 71003 < 71004 < 71005 < row locks
                 let invoice_number = next_invoice_number_pg(&mut tx, &prefix).await?;
+                if pay_now {
+                    if req
+                        .payments
+                        .iter()
+                        .any(|p| p.method.trim().eq_ignore_ascii_case("cash"))
+                    {
+                        sqlx::query("SELECT pg_advisory_xact_lock(71002)")
+                            .execute(&mut *tx)
+                            .await?;
+                    }
+                    sqlx::query("SELECT pg_advisory_xact_lock(71003)")
+                        .execute(&mut *tx)
+                        .await?;
+                    sqlx::query("SELECT pg_advisory_xact_lock(71004)")
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                if needs_crm_lock {
+                    sqlx::query("SELECT pg_advisory_xact_lock(71005)")
+                        .execute(&mut *tx)
+                        .await?;
+                }
+
+                let points_discount_amount = if let Some(ref cid) = req_customer_id {
+                    crm::check_customer_for_order_pg(
+                        &mut tx,
+                        cid,
+                        points_to_redeem,
+                        settings.loyalty_redeem_vnd_per_point,
+                    )
+                    .await?
+                } else {
+                    0
+                };
+
+                let (resolved_promo_id, resolved_promo_code, promo_discount_amount) =
+                    match promotions::resolve_and_validate_promo_pg(
+                        &mut tx,
+                        req_promo_id.as_deref(),
+                        req_promo_code.as_deref(),
+                        &item_qty,
+                        subtotal,
+                        now,
+                        &settings.timezone,
+                    )
+                    .await?
+                    {
+                        Some((p, disc)) => (Some(p.id), p.code.or(Some(p.name)), disc),
+                        None => (None, None, 0),
+                    };
+
+                let (discount_amount, vat_amount, total_amount) = compute_order_totals_with_crm(
+                    subtotal,
+                    &discount_type,
+                    discount_value,
+                    promo_discount_amount,
+                    points_discount_amount,
+                    vat_percent,
+                );
+
+                let validated_payments = if pay_now {
+                    validate_payments(&req.payments, total_amount)?
+                } else {
+                    Vec::new()
+                };
 
                 sqlx::query(
                     "INSERT INTO orders (
                         id, invoice_number, channel, delivery_source, table_id, status,
                         subtotal, discount_type, discount_value, discount_amount,
-                        vat_percent, vat_amount, total_amount, notes, created_by,
-                        paid_at, created_at, updated_at
-                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)",
+                        vat_percent, vat_amount, total_amount,
+                        customer_id, promotion_id, promotion_code_snapshot,
+                        promotion_discount_amount, points_redeemed, points_discount_amount, points_earned,
+                        notes, created_by, paid_at, created_at, updated_at
+                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, 0, $20, $21, $22, $23, $24)",
                 )
                 .bind(&order_id)
                 .bind(&invoice_number)
@@ -350,6 +516,12 @@ impl DbPool {
                 .bind(vat_percent)
                 .bind(vat_amount)
                 .bind(total_amount)
+                .bind(&req_customer_id)
+                .bind(&resolved_promo_id)
+                .bind(&resolved_promo_code)
+                .bind(promo_discount_amount)
+                .bind(points_to_redeem)
+                .bind(points_discount_amount)
                 .bind(req.notes.trim())
                 .bind(actor_id)
                 .bind(paid_at)
@@ -370,10 +542,6 @@ impl DbPool {
                         now,
                     )
                     .await?;
-                    // Strict global lock order: 71001 < 71002 < 71003 < 71004 < row locks
-                    sqlx::query("SELECT pg_advisory_xact_lock(71004)")
-                        .execute(&mut *tx)
-                        .await?;
                     recipes::deduct_inventory_and_snapshot_cogs_pg(
                         &mut tx,
                         &order_id,
@@ -382,6 +550,23 @@ impl DbPool {
                         now,
                     )
                     .await?;
+                    if let Some(ref pid) = resolved_promo_id {
+                        promotions::increment_promo_usage_pg(&mut tx, pid, now).await?;
+                    }
+                    if let Some(ref cid) = req_customer_id {
+                        crm::apply_loyalty_on_pay_pg(
+                            &mut tx,
+                            &order_id,
+                            &invoice_number,
+                            cid,
+                            points_to_redeem,
+                            total_amount,
+                            &settings,
+                            actor_id,
+                            now,
+                        )
+                        .await?;
+                    }
                     if let Some(ref tid) = table_id {
                         sync_table_status_pg(&mut tx, tid, now).await?;
                     }
@@ -410,13 +595,18 @@ impl DbPool {
                     "SELECT o.id, o.invoice_number, o.channel, o.delivery_source, o.table_id,
                             t.name AS table_name, z.name AS zone_name, o.status,
                             o.subtotal, o.discount_type, o.discount_value, o.discount_amount,
-                            o.vat_percent, o.vat_amount, o.total_amount, o.notes,
-                            o.created_by, u1.full_name AS created_by_name,
+                            o.vat_percent, o.vat_amount, o.total_amount,
+                            o.customer_id, c.full_name AS customer_name, c.phone AS customer_phone, c.tier AS customer_tier,
+                            o.promotion_id, o.promotion_code_snapshot, pr.name AS promotion_name,
+                            o.promotion_discount_amount, o.points_redeemed, o.points_discount_amount, o.points_earned,
+                            o.notes, o.created_by, u1.full_name AS created_by_name,
                             o.paid_at, o.cancelled_at, o.cancelled_by, u2.full_name AS cancelled_by_name,
                             o.cancelled_reason, o.created_at, o.updated_at
                      FROM orders o
                      LEFT JOIN cafe_tables t ON t.id = o.table_id
                      LEFT JOIN zones z ON z.id = t.zone_id
+                     LEFT JOIN customers c ON c.id = o.customer_id
+                     LEFT JOIN promotions pr ON pr.id = o.promotion_id
                      LEFT JOIN users u1 ON u1.id = o.created_by
                      LEFT JOIN users u2 ON u2.id = o.cancelled_by
                      WHERE o.id = ?",
@@ -478,13 +668,18 @@ impl DbPool {
                     "SELECT o.id, o.invoice_number, o.channel, o.delivery_source, o.table_id,
                             t.name AS table_name, z.name AS zone_name, o.status,
                             o.subtotal, o.discount_type, o.discount_value, o.discount_amount,
-                            o.vat_percent, o.vat_amount, o.total_amount, o.notes,
-                            o.created_by, u1.full_name AS created_by_name,
+                            o.vat_percent, o.vat_amount, o.total_amount,
+                            o.customer_id, c.full_name AS customer_name, c.phone AS customer_phone, c.tier AS customer_tier,
+                            o.promotion_id, o.promotion_code_snapshot, pr.name AS promotion_name,
+                            o.promotion_discount_amount, o.points_redeemed, o.points_discount_amount, o.points_earned,
+                            o.notes, o.created_by, u1.full_name AS created_by_name,
                             o.paid_at, o.cancelled_at, o.cancelled_by, u2.full_name AS cancelled_by_name,
                             o.cancelled_reason, o.created_at, o.updated_at
                      FROM orders o
                      LEFT JOIN cafe_tables t ON t.id = o.table_id
                      LEFT JOIN zones z ON z.id = t.zone_id
+                     LEFT JOIN customers c ON c.id = o.customer_id
+                     LEFT JOIN promotions pr ON pr.id = o.promotion_id
                      LEFT JOIN users u1 ON u1.id = o.created_by
                      LEFT JOIN users u2 ON u2.id = o.cancelled_by
                      WHERE o.id = $1",
@@ -613,13 +808,18 @@ impl DbPool {
                     "SELECT o.id, o.invoice_number, o.channel, o.delivery_source, o.table_id,
                             t.name AS table_name, z.name AS zone_name, o.status,
                             o.subtotal, o.discount_type, o.discount_value, o.discount_amount,
-                            o.vat_percent, o.vat_amount, o.total_amount, o.notes,
-                            o.created_by, u1.full_name AS created_by_name,
+                            o.vat_percent, o.vat_amount, o.total_amount,
+                            o.customer_id, c.full_name AS customer_name, c.phone AS customer_phone, c.tier AS customer_tier,
+                            o.promotion_id, o.promotion_code_snapshot, pr.name AS promotion_name,
+                            o.promotion_discount_amount, o.points_redeemed, o.points_discount_amount, o.points_earned,
+                            o.notes, o.created_by, u1.full_name AS created_by_name,
                             o.paid_at, o.cancelled_at, o.cancelled_by, u2.full_name AS cancelled_by_name,
                             o.cancelled_reason, o.created_at, o.updated_at
                      FROM orders o
                      LEFT JOIN cafe_tables t ON t.id = o.table_id
                      LEFT JOIN zones z ON z.id = t.zone_id
+                     LEFT JOIN customers c ON c.id = o.customer_id
+                     LEFT JOIN promotions pr ON pr.id = o.promotion_id
                      LEFT JOIN users u1 ON u1.id = o.created_by
                      LEFT JOIN users u2 ON u2.id = o.cancelled_by
                      WHERE 1=1",
@@ -657,6 +857,7 @@ impl DbPool {
                     "SELECT CAST(COUNT(*) AS BIGINT)
                      FROM orders o
                      LEFT JOIN cafe_tables t ON t.id = o.table_id
+                     LEFT JOIN customers c ON c.id = o.customer_id
                      LEFT JOIN users u1 ON u1.id = o.created_by
                      WHERE 1=1",
                 );
@@ -667,13 +868,18 @@ impl DbPool {
                     "SELECT o.id, o.invoice_number, o.channel, o.delivery_source, o.table_id,
                             t.name AS table_name, z.name AS zone_name, o.status,
                             o.subtotal, o.discount_type, o.discount_value, o.discount_amount,
-                            o.vat_percent, o.vat_amount, o.total_amount, o.notes,
-                            o.created_by, u1.full_name AS created_by_name,
+                            o.vat_percent, o.vat_amount, o.total_amount,
+                            o.customer_id, c.full_name AS customer_name, c.phone AS customer_phone, c.tier AS customer_tier,
+                            o.promotion_id, o.promotion_code_snapshot, pr.name AS promotion_name,
+                            o.promotion_discount_amount, o.points_redeemed, o.points_discount_amount, o.points_earned,
+                            o.notes, o.created_by, u1.full_name AS created_by_name,
                             o.paid_at, o.cancelled_at, o.cancelled_by, u2.full_name AS cancelled_by_name,
                             o.cancelled_reason, o.created_at, o.updated_at
                      FROM orders o
                      LEFT JOIN cafe_tables t ON t.id = o.table_id
                      LEFT JOIN zones z ON z.id = t.zone_id
+                     LEFT JOIN customers c ON c.id = o.customer_id
+                     LEFT JOIN promotions pr ON pr.id = o.promotion_id
                      LEFT JOIN users u1 ON u1.id = o.created_by
                      LEFT JOIN users u2 ON u2.id = o.cancelled_by
                      WHERE 1=1",
@@ -783,6 +989,7 @@ impl DbPool {
         &self,
         order_id: &str,
         req: UpdateOrderRequest,
+        default_timezone: &str,
     ) -> AppResult<OrderDetail> {
         let existing = self.get_order_detail(order_id).await?;
         if existing.order.status != "open" {
@@ -791,6 +998,7 @@ impl DbPool {
             ));
         }
 
+        let settings = self.get_store_settings(default_timezone).await?;
         let channel = match req.channel {
             Some(c) => validate_channel(&c)?,
             None => existing.order.channel.clone(),
@@ -826,22 +1034,106 @@ impl DbPool {
             .map(|n| n.trim().to_string())
             .unwrap_or(existing.order.notes);
 
-        let (discount_amount, vat_amount, total_amount) = compute_order_totals(
-            existing.order.subtotal,
-            &discount_type,
-            discount_value,
-            existing.order.vat_percent,
-        );
+        let next_customer_id = if req.clear_customer.unwrap_or(false) {
+            None
+        } else if let Some(cid) = req.customer_id {
+            let t = cid.trim().to_string();
+            if t.is_empty() { None } else { Some(t) }
+        } else {
+            existing.order.customer_id.clone()
+        };
+
+        let next_points_to_redeem = if let Some(pts) = req.points_to_redeem {
+            pts
+        } else if next_customer_id.is_none() || (req.clear_customer.unwrap_or(false)) {
+            0
+        } else {
+            existing.order.points_redeemed
+        };
+        if next_points_to_redeem < 0 {
+            return Err(AppError::BadRequest(
+                "Số điểm đổi không được âm.".to_string(),
+            ));
+        }
+        if next_points_to_redeem > 0 && next_customer_id.is_none() {
+            return Err(AppError::BadRequest(
+                "Vui lòng gắn khách hàng trước khi đổi điểm tích lũy.".to_string(),
+            ));
+        }
+
+        let (next_promo_id, next_promo_code) = if req.clear_promotion.unwrap_or(false) {
+            (None, None)
+        } else if req.promotion_id.is_some() || req.promotion_code.is_some() {
+            (
+                req.promotion_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned),
+                req.promotion_code
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned),
+            )
+        } else {
+            (existing.order.promotion_id.clone(), None)
+        };
+
+        let mut item_qty: HashMap<String, i32> = HashMap::new();
+        for it in &existing.items {
+            if let Some(ref pid) = it.product_id {
+                *item_qty.entry(pid.clone()).or_insert(0) += it.quantity;
+            }
+        }
+
         let now = Utc::now();
         let old_table_id = existing.order.table_id;
 
         match self {
             Self::Sqlite(pool) => {
                 let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+                let points_discount_amount = if let Some(ref cid) = next_customer_id {
+                    crm::check_customer_for_order_sqlite(
+                        &mut tx,
+                        cid,
+                        next_points_to_redeem,
+                        settings.loyalty_redeem_vnd_per_point,
+                    )
+                    .await?
+                } else {
+                    0
+                };
+                let (resolved_promo_id, resolved_promo_code, promo_discount_amount) =
+                    match promotions::resolve_and_validate_promo_sqlite(
+                        &mut tx,
+                        next_promo_id.as_deref(),
+                        next_promo_code.as_deref(),
+                        &item_qty,
+                        existing.order.subtotal,
+                        now,
+                        &settings.timezone,
+                    )
+                    .await?
+                    {
+                        Some((p, disc)) => (Some(p.id), p.code.or(Some(p.name)), disc),
+                        None => (None, None, 0),
+                    };
+                let (discount_amount, vat_amount, total_amount) = compute_order_totals_with_crm(
+                    existing.order.subtotal,
+                    &discount_type,
+                    discount_value,
+                    promo_discount_amount,
+                    points_discount_amount,
+                    existing.order.vat_percent,
+                );
                 sqlx::query(
                     "UPDATE orders
                      SET channel = ?, delivery_source = ?, table_id = ?, discount_type = ?, discount_value = ?,
-                         discount_amount = ?, vat_amount = ?, total_amount = ?, notes = ?, updated_at = ?
+                         discount_amount = ?, vat_amount = ?, total_amount = ?,
+                         customer_id = ?, promotion_id = ?, promotion_code_snapshot = ?,
+                         promotion_discount_amount = ?, points_redeemed = ?, points_discount_amount = ?,
+                         notes = ?, updated_at = ?
                      WHERE id = ?",
                 )
                 .bind(&channel)
@@ -852,6 +1144,12 @@ impl DbPool {
                 .bind(discount_amount)
                 .bind(vat_amount)
                 .bind(total_amount)
+                .bind(&next_customer_id)
+                .bind(&resolved_promo_id)
+                .bind(&resolved_promo_code)
+                .bind(promo_discount_amount)
+                .bind(next_points_to_redeem)
+                .bind(points_discount_amount)
                 .bind(&notes)
                 .bind(now)
                 .bind(order_id)
@@ -869,11 +1167,51 @@ impl DbPool {
             }
             Self::Postgres(pool) => {
                 let mut tx = pool.begin().await?;
+                sqlx::query("SELECT pg_advisory_xact_lock(71005)")
+                    .execute(&mut *tx)
+                    .await?;
+                let points_discount_amount = if let Some(ref cid) = next_customer_id {
+                    crm::check_customer_for_order_pg(
+                        &mut tx,
+                        cid,
+                        next_points_to_redeem,
+                        settings.loyalty_redeem_vnd_per_point,
+                    )
+                    .await?
+                } else {
+                    0
+                };
+                let (resolved_promo_id, resolved_promo_code, promo_discount_amount) =
+                    match promotions::resolve_and_validate_promo_pg(
+                        &mut tx,
+                        next_promo_id.as_deref(),
+                        next_promo_code.as_deref(),
+                        &item_qty,
+                        existing.order.subtotal,
+                        now,
+                        &settings.timezone,
+                    )
+                    .await?
+                    {
+                        Some((p, disc)) => (Some(p.id), p.code.or(Some(p.name)), disc),
+                        None => (None, None, 0),
+                    };
+                let (discount_amount, vat_amount, total_amount) = compute_order_totals_with_crm(
+                    existing.order.subtotal,
+                    &discount_type,
+                    discount_value,
+                    promo_discount_amount,
+                    points_discount_amount,
+                    existing.order.vat_percent,
+                );
                 sqlx::query(
                     "UPDATE orders
                      SET channel = $1, delivery_source = $2, table_id = $3, discount_type = $4, discount_value = $5,
-                         discount_amount = $6, vat_amount = $7, total_amount = $8, notes = $9, updated_at = $10
-                     WHERE id = $11",
+                         discount_amount = $6, vat_amount = $7, total_amount = $8,
+                         customer_id = $9, promotion_id = $10, promotion_code_snapshot = $11,
+                         promotion_discount_amount = $12, points_redeemed = $13, points_discount_amount = $14,
+                         notes = $15, updated_at = $16
+                     WHERE id = $17",
                 )
                 .bind(&channel)
                 .bind(&delivery_source)
@@ -883,6 +1221,12 @@ impl DbPool {
                 .bind(discount_amount)
                 .bind(vat_amount)
                 .bind(total_amount)
+                .bind(&next_customer_id)
+                .bind(&resolved_promo_id)
+                .bind(&resolved_promo_code)
+                .bind(promo_discount_amount)
+                .bind(next_points_to_redeem)
+                .bind(points_discount_amount)
                 .bind(&notes)
                 .bind(now)
                 .bind(order_id)
@@ -1341,14 +1685,17 @@ impl DbPool {
         order_id: &str,
         req: PayOrderRequest,
         actor_id: &str,
+        default_timezone: &str,
     ) -> AppResult<OrderDetail> {
+        let settings = self.get_store_settings(default_timezone).await?;
         let now = Utc::now();
         match self {
             Self::Sqlite(pool) => {
                 let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-                let order: (String, String, Option<String>, i64, String, i64, i32, String) =
+                let order: (String, String, Option<String>, i64, String, i64, i32, String, Option<String>, Option<String>, i64) =
                     sqlx::query_as(
-                        "SELECT invoice_number, status, table_id, subtotal, discount_type, discount_value, vat_percent, notes
+                        "SELECT invoice_number, status, table_id, subtotal, discount_type, discount_value, vat_percent, notes,
+                                customer_id, promotion_id, points_redeemed
                          FROM orders WHERE id = ?",
                     )
                     .bind(order_id)
@@ -1356,30 +1703,114 @@ impl DbPool {
                     .await?
                     .ok_or(AppError::NotFound)?;
 
-                let (invoice_number, status, table_id, subtotal, cur_disc_type, cur_disc_val, vat_percent, cur_notes) = order;
+                let (invoice_number, status, table_id, subtotal, cur_disc_type, cur_disc_val, vat_percent, cur_notes, cur_cid, cur_pid, cur_pts) = order;
                 if status != "open" {
                     return Err(AppError::BadRequest(
                         "Đơn hàng này không ở trạng thái đang mở để thanh toán.".to_string(),
                     ));
                 }
-                let item_count: i64 = sqlx::query_scalar(
-                    "SELECT CAST(COUNT(*) AS BIGINT) FROM order_items WHERE order_id = ?",
+                let item_rows: Vec<(Option<String>, i32)> = sqlx::query_as(
+                    "SELECT product_id, quantity FROM order_items WHERE order_id = ?",
                 )
                 .bind(order_id)
-                .fetch_one(&mut *tx)
+                .fetch_all(&mut *tx)
                 .await?;
-                if item_count == 0 {
+                if item_rows.is_empty() {
                     return Err(AppError::BadRequest(
                         "Không thể thanh toán đơn hàng chưa có món.".to_string(),
                     ));
                 }
+                let mut item_qty: HashMap<String, i32> = HashMap::new();
+                for (pid, qty) in item_rows {
+                    if let Some(p) = pid {
+                        *item_qty.entry(p).or_insert(0) += qty;
+                    }
+                }
+
+                let next_customer_id = if req.clear_customer.unwrap_or(false) {
+                    None
+                } else if let Some(cid) = req.customer_id {
+                    let t = cid.trim().to_string();
+                    if t.is_empty() { None } else { Some(t) }
+                } else {
+                    cur_cid
+                };
+                let next_points_to_redeem = if let Some(pts) = req.points_to_redeem {
+                    pts
+                } else if next_customer_id.is_none() || req.clear_customer.unwrap_or(false) {
+                    0
+                } else {
+                    cur_pts
+                };
+                if next_points_to_redeem < 0 {
+                    return Err(AppError::BadRequest(
+                        "Số điểm đổi không được âm.".to_string(),
+                    ));
+                }
+                if next_points_to_redeem > 0 && next_customer_id.is_none() {
+                    return Err(AppError::BadRequest(
+                        "Vui lòng gắn khách hàng trước khi đổi điểm tích lũy.".to_string(),
+                    ));
+                }
+
+                let (next_promo_id, next_promo_code) = if req.clear_promotion.unwrap_or(false) {
+                    (None, None)
+                } else if req.promotion_id.is_some() || req.promotion_code.is_some() {
+                    (
+                        req.promotion_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned),
+                        req.promotion_code
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned),
+                    )
+                } else {
+                    (cur_pid, None)
+                };
+
+                let points_discount_amount = if let Some(ref cid) = next_customer_id {
+                    crm::check_customer_for_order_sqlite(
+                        &mut tx,
+                        cid,
+                        next_points_to_redeem,
+                        settings.loyalty_redeem_vnd_per_point,
+                    )
+                    .await?
+                } else {
+                    0
+                };
+                let (resolved_promo_id, resolved_promo_code, promo_discount_amount) =
+                    match promotions::resolve_and_validate_promo_sqlite(
+                        &mut tx,
+                        next_promo_id.as_deref(),
+                        next_promo_code.as_deref(),
+                        &item_qty,
+                        subtotal,
+                        now,
+                        &settings.timezone,
+                    )
+                    .await?
+                    {
+                        Some((p, disc)) => (Some(p.id), p.code.or(Some(p.name)), disc),
+                        None => (None, None, 0),
+                    };
 
                 let (discount_type, discount_value) = validate_discount(
                     req.discount_type.as_deref().unwrap_or(&cur_disc_type),
                     req.discount_value.unwrap_or(cur_disc_val),
                 )?;
-                let (discount_amount, vat_amount, total_amount) =
-                    compute_order_totals(subtotal, &discount_type, discount_value, vat_percent);
+                let (discount_amount, vat_amount, total_amount) = compute_order_totals_with_crm(
+                    subtotal,
+                    &discount_type,
+                    discount_value,
+                    promo_discount_amount,
+                    points_discount_amount,
+                    vat_percent,
+                );
                 let next_notes = req
                     .notes
                     .map(|n| n.trim().to_string())
@@ -1390,8 +1821,10 @@ impl DbPool {
                 sqlx::query(
                     "UPDATE orders
                      SET discount_type = ?, discount_value = ?, discount_amount = ?,
-                         vat_amount = ?, total_amount = ?, notes = ?,
-                         status = 'paid', paid_at = ?, updated_at = ?
+                         vat_amount = ?, total_amount = ?,
+                         customer_id = ?, promotion_id = ?, promotion_code_snapshot = ?,
+                         promotion_discount_amount = ?, points_redeemed = ?, points_discount_amount = ?,
+                         notes = ?, status = 'paid', paid_at = ?, updated_at = ?
                      WHERE id = ?",
                 )
                 .bind(&discount_type)
@@ -1399,6 +1832,12 @@ impl DbPool {
                 .bind(discount_amount)
                 .bind(vat_amount)
                 .bind(total_amount)
+                .bind(&next_customer_id)
+                .bind(&resolved_promo_id)
+                .bind(&resolved_promo_code)
+                .bind(promo_discount_amount)
+                .bind(next_points_to_redeem)
+                .bind(points_discount_amount)
                 .bind(&next_notes)
                 .bind(now)
                 .bind(now)
@@ -1425,6 +1864,24 @@ impl DbPool {
                 )
                 .await?;
 
+                if let Some(ref pid) = resolved_promo_id {
+                    promotions::increment_promo_usage_sqlite(&mut tx, pid, now).await?;
+                }
+                if let Some(ref cid) = next_customer_id {
+                    crm::apply_loyalty_on_pay_sqlite(
+                        &mut tx,
+                        order_id,
+                        &invoice_number,
+                        cid,
+                        next_points_to_redeem,
+                        total_amount,
+                        &settings,
+                        actor_id,
+                        now,
+                    )
+                    .await?;
+                }
+
                 if let Some(ref tid) = table_id {
                     sync_table_status_sqlite(&mut tx, tid, now).await?;
                 }
@@ -1432,7 +1889,7 @@ impl DbPool {
             }
             Self::Postgres(pool) => {
                 let mut tx = pool.begin().await?;
-                // Consistent lock order: 71002 (cash_ledger) -> 71003 (shifts) -> 71004 (inventory) -> orders row
+                // Strict lock order: 71002 (cash_ledger) -> 71003 (shifts) -> 71004 (inventory) -> 71005 (crm/promos) -> orders row
                 if req
                     .payments
                     .iter()
@@ -1448,9 +1905,13 @@ impl DbPool {
                 sqlx::query("SELECT pg_advisory_xact_lock(71004)")
                     .execute(&mut *tx)
                     .await?;
-                let order: (String, String, Option<String>, i64, String, i64, i32, String) =
+                sqlx::query("SELECT pg_advisory_xact_lock(71005)")
+                    .execute(&mut *tx)
+                    .await?;
+                let order: (String, String, Option<String>, i64, String, i64, i32, String, Option<String>, Option<String>, i64) =
                     sqlx::query_as(
-                        "SELECT invoice_number, status, table_id, subtotal, discount_type, discount_value, vat_percent, notes
+                        "SELECT invoice_number, status, table_id, subtotal, discount_type, discount_value, vat_percent, notes,
+                                customer_id, promotion_id, points_redeemed
                          FROM orders WHERE id = $1 FOR UPDATE",
                     )
                     .bind(order_id)
@@ -1458,30 +1919,114 @@ impl DbPool {
                     .await?
                     .ok_or(AppError::NotFound)?;
 
-                let (invoice_number, status, table_id, subtotal, cur_disc_type, cur_disc_val, vat_percent, cur_notes) = order;
+                let (invoice_number, status, table_id, subtotal, cur_disc_type, cur_disc_val, vat_percent, cur_notes, cur_cid, cur_pid, cur_pts) = order;
                 if status != "open" {
                     return Err(AppError::BadRequest(
                         "Đơn hàng này không ở trạng thái đang mở để thanh toán.".to_string(),
                     ));
                 }
-                let item_count: i64 = sqlx::query_scalar(
-                    "SELECT CAST(COUNT(*) AS BIGINT) FROM order_items WHERE order_id = $1",
+                let item_rows: Vec<(Option<String>, i32)> = sqlx::query_as(
+                    "SELECT product_id, quantity FROM order_items WHERE order_id = $1",
                 )
                 .bind(order_id)
-                .fetch_one(&mut *tx)
+                .fetch_all(&mut *tx)
                 .await?;
-                if item_count == 0 {
+                if item_rows.is_empty() {
                     return Err(AppError::BadRequest(
                         "Không thể thanh toán đơn hàng chưa có món.".to_string(),
                     ));
                 }
+                let mut item_qty: HashMap<String, i32> = HashMap::new();
+                for (pid, qty) in item_rows {
+                    if let Some(p) = pid {
+                        *item_qty.entry(p).or_insert(0) += qty;
+                    }
+                }
+
+                let next_customer_id = if req.clear_customer.unwrap_or(false) {
+                    None
+                } else if let Some(cid) = req.customer_id {
+                    let t = cid.trim().to_string();
+                    if t.is_empty() { None } else { Some(t) }
+                } else {
+                    cur_cid
+                };
+                let next_points_to_redeem = if let Some(pts) = req.points_to_redeem {
+                    pts
+                } else if next_customer_id.is_none() || req.clear_customer.unwrap_or(false) {
+                    0
+                } else {
+                    cur_pts
+                };
+                if next_points_to_redeem < 0 {
+                    return Err(AppError::BadRequest(
+                        "Số điểm đổi không được âm.".to_string(),
+                    ));
+                }
+                if next_points_to_redeem > 0 && next_customer_id.is_none() {
+                    return Err(AppError::BadRequest(
+                        "Vui lòng gắn khách hàng trước khi đổi điểm tích lũy.".to_string(),
+                    ));
+                }
+
+                let (next_promo_id, next_promo_code) = if req.clear_promotion.unwrap_or(false) {
+                    (None, None)
+                } else if req.promotion_id.is_some() || req.promotion_code.is_some() {
+                    (
+                        req.promotion_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned),
+                        req.promotion_code
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned),
+                    )
+                } else {
+                    (cur_pid, None)
+                };
+
+                let points_discount_amount = if let Some(ref cid) = next_customer_id {
+                    crm::check_customer_for_order_pg(
+                        &mut tx,
+                        cid,
+                        next_points_to_redeem,
+                        settings.loyalty_redeem_vnd_per_point,
+                    )
+                    .await?
+                } else {
+                    0
+                };
+                let (resolved_promo_id, resolved_promo_code, promo_discount_amount) =
+                    match promotions::resolve_and_validate_promo_pg(
+                        &mut tx,
+                        next_promo_id.as_deref(),
+                        next_promo_code.as_deref(),
+                        &item_qty,
+                        subtotal,
+                        now,
+                        &settings.timezone,
+                    )
+                    .await?
+                    {
+                        Some((p, disc)) => (Some(p.id), p.code.or(Some(p.name)), disc),
+                        None => (None, None, 0),
+                    };
 
                 let (discount_type, discount_value) = validate_discount(
                     req.discount_type.as_deref().unwrap_or(&cur_disc_type),
                     req.discount_value.unwrap_or(cur_disc_val),
                 )?;
-                let (discount_amount, vat_amount, total_amount) =
-                    compute_order_totals(subtotal, &discount_type, discount_value, vat_percent);
+                let (discount_amount, vat_amount, total_amount) = compute_order_totals_with_crm(
+                    subtotal,
+                    &discount_type,
+                    discount_value,
+                    promo_discount_amount,
+                    points_discount_amount,
+                    vat_percent,
+                );
                 let next_notes = req
                     .notes
                     .map(|n| n.trim().to_string())
@@ -1492,15 +2037,23 @@ impl DbPool {
                 sqlx::query(
                     "UPDATE orders
                      SET discount_type = $1, discount_value = $2, discount_amount = $3,
-                         vat_amount = $4, total_amount = $5, notes = $6,
-                         status = 'paid', paid_at = $7, updated_at = $8
-                     WHERE id = $9",
+                         vat_amount = $4, total_amount = $5,
+                         customer_id = $6, promotion_id = $7, promotion_code_snapshot = $8,
+                         promotion_discount_amount = $9, points_redeemed = $10, points_discount_amount = $11,
+                         notes = $12, status = 'paid', paid_at = $13, updated_at = $14
+                     WHERE id = $15",
                 )
                 .bind(&discount_type)
                 .bind(discount_value)
                 .bind(discount_amount)
                 .bind(vat_amount)
                 .bind(total_amount)
+                .bind(&next_customer_id)
+                .bind(&resolved_promo_id)
+                .bind(&resolved_promo_code)
+                .bind(promo_discount_amount)
+                .bind(next_points_to_redeem)
+                .bind(points_discount_amount)
                 .bind(&next_notes)
                 .bind(now)
                 .bind(now)
@@ -1526,6 +2079,24 @@ impl DbPool {
                     now,
                 )
                 .await?;
+
+                if let Some(ref pid) = resolved_promo_id {
+                    promotions::increment_promo_usage_pg(&mut tx, pid, now).await?;
+                }
+                if let Some(ref cid) = next_customer_id {
+                    crm::apply_loyalty_on_pay_pg(
+                        &mut tx,
+                        order_id,
+                        &invoice_number,
+                        cid,
+                        next_points_to_redeem,
+                        total_amount,
+                        &settings,
+                        actor_id,
+                        now,
+                    )
+                    .await?;
+                }
 
                 if let Some(ref tid) = table_id {
                     sync_table_status_pg(&mut tx, tid, now).await?;
@@ -1632,6 +2203,7 @@ impl DbPool {
         order_id: &str,
         req: RefundOrderRequest,
         actor_id: &str,
+        default_timezone: &str,
     ) -> AppResult<(OrderDetail, i64)> {
         let reason = req.reason.trim().to_string();
         if reason.is_empty() {
@@ -1640,17 +2212,21 @@ impl DbPool {
             ));
         }
         let restore_inventory = req.restore_inventory.unwrap_or(false);
+        let settings = self.get_store_settings(default_timezone).await?;
         let now = Utc::now();
 
         let refunded_cash: i64 = match self {
             Self::Sqlite(pool) => {
                 let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-                let (invoice_number, status): (String, String) =
-                    sqlx::query_as("SELECT invoice_number, status FROM orders WHERE id = ?")
-                        .bind(order_id)
-                        .fetch_optional(&mut *tx)
-                        .await?
-                        .ok_or(AppError::NotFound)?;
+                let (invoice_number, status, customer_id, points_redeemed, points_earned, total_amount): (String, String, Option<String>, i64, i64, i64) =
+                    sqlx::query_as(
+                        "SELECT invoice_number, status, customer_id, points_redeemed, points_earned, total_amount
+                         FROM orders WHERE id = ?",
+                    )
+                    .bind(order_id)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .ok_or(AppError::NotFound)?;
                 if status != "paid" {
                     return Err(AppError::BadRequest(
                         "Chỉ có thể hoàn tiền hóa đơn đã thanh toán.".to_string(),
@@ -1719,12 +2295,28 @@ impl DbPool {
                     )
                     .await?;
                 }
+                if let Some(ref cid) = customer_id {
+                    crm::reverse_loyalty_on_refund_sqlite(
+                        &mut tx,
+                        order_id,
+                        &invoice_number,
+                        cid,
+                        points_redeemed,
+                        points_earned,
+                        total_amount,
+                        &settings,
+                        &reason,
+                        actor_id,
+                        now,
+                    )
+                    .await?;
+                }
                 tx.commit().await?;
                 total_refund_cash
             }
             Self::Postgres(pool) => {
                 let mut tx = pool.begin().await?;
-                // Consistent lock order: 71002 (cash_ledger) -> 71003 (shifts) -> 71004 (inventory) -> orders row
+                // Strict lock order: 71002 -> 71003 -> 71004 (if restore) -> 71005 (crm) -> orders row
                 sqlx::query("SELECT pg_advisory_xact_lock(71002)")
                     .execute(&mut *tx)
                     .await?;
@@ -1736,8 +2328,12 @@ impl DbPool {
                         .execute(&mut *tx)
                         .await?;
                 }
-                let (invoice_number, status): (String, String) = sqlx::query_as(
-                    "SELECT invoice_number, status FROM orders WHERE id = $1 FOR UPDATE",
+                sqlx::query("SELECT pg_advisory_xact_lock(71005)")
+                    .execute(&mut *tx)
+                    .await?;
+                let (invoice_number, status, customer_id, points_redeemed, points_earned, total_amount): (String, String, Option<String>, i64, i64, i64) = sqlx::query_as(
+                    "SELECT invoice_number, status, customer_id, points_redeemed, points_earned, total_amount
+                     FROM orders WHERE id = $1 FOR UPDATE",
                 )
                 .bind(order_id)
                 .fetch_optional(&mut *tx)
@@ -1805,6 +2401,22 @@ impl DbPool {
                         &mut tx,
                         order_id,
                         &invoice_number,
+                        &reason,
+                        actor_id,
+                        now,
+                    )
+                    .await?;
+                }
+                if let Some(ref cid) = customer_id {
+                    crm::reverse_loyalty_on_refund_pg(
+                        &mut tx,
+                        order_id,
+                        &invoice_number,
+                        cid,
+                        points_redeemed,
+                        points_earned,
+                        total_amount,
+                        &settings,
                         &reason,
                         actor_id,
                         now,
@@ -2240,20 +2852,76 @@ async fn recompute_order_totals_sqlite(
     .bind(order_id)
     .fetch_one(&mut **tx)
     .await?;
-    let (disc_type, disc_val, vat_pct): (String, i64, i32) =
-        sqlx::query_as("SELECT discount_type, discount_value, vat_percent FROM orders WHERE id = ?")
-            .bind(order_id)
-            .fetch_one(&mut **tx)
-            .await?;
-    let (disc_amt, vat_amt, total_amt) =
-        compute_order_totals(subtotal, &disc_type, disc_val, vat_pct);
+    let (disc_type, disc_val, vat_pct, promo_id, pts_disc_amt): (String, i64, i32, Option<String>, i64) =
+        sqlx::query_as(
+            "SELECT discount_type, discount_value, vat_percent, promotion_id, points_discount_amount
+             FROM orders WHERE id = ?",
+        )
+        .bind(order_id)
+        .fetch_one(&mut **tx)
+        .await?;
+
+    let promo_disc_amt = if let Some(ref pid) = promo_id {
+        let prow: Option<(String, String, i64, Option<i64>, i64, String)> = sqlx::query_as(
+            "SELECT promo_type, discount_type, discount_value, max_discount_amount, min_order_amount, combo_items_json
+             FROM promotions WHERE id = ?",
+        )
+        .bind(pid)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if let Some((pt, dt, dv, cap, min_amt, combo_json)) = prow {
+            if subtotal >= min_amt {
+                let combo_ok = if pt == "combo" {
+                    let rows: Vec<(Option<String>, i32)> = sqlx::query_as(
+                        "SELECT product_id, quantity FROM order_items WHERE order_id = ?",
+                    )
+                    .bind(order_id)
+                    .fetch_all(&mut **tx)
+                    .await?;
+                    let mut qty_map: HashMap<String, i32> = HashMap::new();
+                    for (prod_id, q) in rows {
+                        if let Some(p) = prod_id {
+                            *qty_map.entry(p).or_insert(0) += q;
+                        }
+                    }
+                    parse_combo_items_json(&combo_json)
+                        .iter()
+                        .all(|r| qty_map.get(&r.product_id).copied().unwrap_or(0) >= r.min_quantity)
+                } else {
+                    true
+                };
+                if combo_ok {
+                    compute_promotion_discount(subtotal, &dt, dv, cap)
+                } else {
+                    0
+                }
+            } else {
+                0
+            }
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+
+    let (disc_amt, vat_amt, total_amt) = compute_order_totals_with_crm(
+        subtotal,
+        &disc_type,
+        disc_val,
+        promo_disc_amt,
+        pts_disc_amt,
+        vat_pct,
+    );
     sqlx::query(
         "UPDATE orders
-         SET subtotal = ?, discount_amount = ?, vat_amount = ?, total_amount = ?, updated_at = ?
+         SET subtotal = ?, discount_amount = ?, promotion_discount_amount = ?,
+             vat_amount = ?, total_amount = ?, updated_at = ?
          WHERE id = ?",
     )
     .bind(subtotal)
     .bind(disc_amt)
+    .bind(promo_disc_amt)
     .bind(vat_amt)
     .bind(total_amt)
     .bind(now)
@@ -2274,20 +2942,76 @@ async fn recompute_order_totals_pg(
     .bind(order_id)
     .fetch_one(&mut **tx)
     .await?;
-    let (disc_type, disc_val, vat_pct): (String, i64, i32) =
-        sqlx::query_as("SELECT discount_type, discount_value, vat_percent FROM orders WHERE id = $1")
-            .bind(order_id)
-            .fetch_one(&mut **tx)
-            .await?;
-    let (disc_amt, vat_amt, total_amt) =
-        compute_order_totals(subtotal, &disc_type, disc_val, vat_pct);
+    let (disc_type, disc_val, vat_pct, promo_id, pts_disc_amt): (String, i64, i32, Option<String>, i64) =
+        sqlx::query_as(
+            "SELECT discount_type, discount_value, vat_percent, promotion_id, points_discount_amount
+             FROM orders WHERE id = $1",
+        )
+        .bind(order_id)
+        .fetch_one(&mut **tx)
+        .await?;
+
+    let promo_disc_amt = if let Some(ref pid) = promo_id {
+        let prow: Option<(String, String, i64, Option<i64>, i64, String)> = sqlx::query_as(
+            "SELECT promo_type, discount_type, discount_value, max_discount_amount, min_order_amount, combo_items_json
+             FROM promotions WHERE id = $1",
+        )
+        .bind(pid)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if let Some((pt, dt, dv, cap, min_amt, combo_json)) = prow {
+            if subtotal >= min_amt {
+                let combo_ok = if pt == "combo" {
+                    let rows: Vec<(Option<String>, i32)> = sqlx::query_as(
+                        "SELECT product_id, quantity FROM order_items WHERE order_id = $1",
+                    )
+                    .bind(order_id)
+                    .fetch_all(&mut **tx)
+                    .await?;
+                    let mut qty_map: HashMap<String, i32> = HashMap::new();
+                    for (prod_id, q) in rows {
+                        if let Some(p) = prod_id {
+                            *qty_map.entry(p).or_insert(0) += q;
+                        }
+                    }
+                    parse_combo_items_json(&combo_json)
+                        .iter()
+                        .all(|r| qty_map.get(&r.product_id).copied().unwrap_or(0) >= r.min_quantity)
+                } else {
+                    true
+                };
+                if combo_ok {
+                    compute_promotion_discount(subtotal, &dt, dv, cap)
+                } else {
+                    0
+                }
+            } else {
+                0
+            }
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+
+    let (disc_amt, vat_amt, total_amt) = compute_order_totals_with_crm(
+        subtotal,
+        &disc_type,
+        disc_val,
+        promo_disc_amt,
+        pts_disc_amt,
+        vat_pct,
+    );
     sqlx::query(
         "UPDATE orders
-         SET subtotal = $1, discount_amount = $2, vat_amount = $3, total_amount = $4, updated_at = $5
-         WHERE id = $6",
+         SET subtotal = $1, discount_amount = $2, promotion_discount_amount = $3,
+             vat_amount = $4, total_amount = $5, updated_at = $6
+         WHERE id = $7",
     )
     .bind(subtotal)
     .bind(disc_amt)
+    .bind(promo_disc_amt)
     .bind(vat_amt)
     .bind(total_amt)
     .bind(now)
@@ -2396,6 +3120,12 @@ fn push_order_filters_pg<'a>(
             .push_bind(pattern.clone())
             .push(" OR COALESCE(t.name, '') ILIKE ")
             .push_bind(pattern.clone())
+            .push(" OR COALESCE(c.full_name, '') ILIKE ")
+            .push_bind(pattern.clone())
+            .push(" OR COALESCE(c.phone, '') ILIKE ")
+            .push_bind(pattern.clone())
+            .push(" OR COALESCE(o.promotion_code_snapshot, '') ILIKE ")
+            .push_bind(pattern.clone())
             .push(" OR COALESCE(u1.full_name, '') ILIKE ")
             .push_bind(pattern)
             .push(")");
@@ -2414,6 +3144,18 @@ fn matches_order_search(o: &OrderRow, needle: &str) -> bool {
             .map(|s| s.to_lowercase().contains(needle))
             .unwrap_or(false)
         || o.delivery_source
+            .as_deref()
+            .map(|s| s.to_lowercase().contains(needle))
+            .unwrap_or(false)
+        || o.customer_name
+            .as_deref()
+            .map(|s| s.to_lowercase().contains(needle))
+            .unwrap_or(false)
+        || o.customer_phone
+            .as_deref()
+            .map(|s| s.to_lowercase().contains(needle))
+            .unwrap_or(false)
+        || o.promotion_code_snapshot
             .as_deref()
             .map(|s| s.to_lowercase().contains(needle))
             .unwrap_or(false)

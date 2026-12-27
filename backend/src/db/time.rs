@@ -106,3 +106,8 @@ pub fn local_date_key(dt_utc: DateTime<Utc>, tz: &str) -> String {
     let offset = parse_timezone_offset(tz);
     dt_utc.with_timezone(&offset).format("%Y-%m-%d").to_string()
 }
+
+pub fn local_hhmm_from_utc(dt_utc: DateTime<Utc>, tz: &str) -> String {
+    let offset = parse_timezone_offset(tz);
+    dt_utc.with_timezone(&offset).format("%H:%M").to_string()
+}

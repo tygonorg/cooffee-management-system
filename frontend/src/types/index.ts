@@ -37,6 +37,10 @@ export interface StoreSettings {
   receipt_paper_width: '80mm' | '58mm';
   receipt_footer: string;
   timezone: string;
+  loyalty_earn_vnd_per_point: number;
+  loyalty_redeem_vnd_per_point: number;
+  loyalty_silver_threshold: number;
+  loyalty_gold_threshold: number;
   updated_at: string;
 }
 
@@ -51,6 +55,10 @@ export interface UpdateStoreSettingsPayload {
   receipt_paper_width: '80mm' | '58mm';
   receipt_footer: string;
   timezone: string;
+  loyalty_earn_vnd_per_point?: number;
+  loyalty_redeem_vnd_per_point?: number;
+  loyalty_silver_threshold?: number;
+  loyalty_gold_threshold?: number;
 }
 
 export interface OverviewResponse {
@@ -339,6 +347,17 @@ export interface OrderHeader {
   vat_percent: number;
   vat_amount: number;
   total_amount: number;
+  customer_id: string | null;
+  customer_name: string | null;
+  customer_phone: string | null;
+  customer_tier: CustomerTier | null;
+  promotion_id: string | null;
+  promotion_code_snapshot: string | null;
+  promotion_name: string | null;
+  promotion_discount_amount: number;
+  points_redeemed: number;
+  points_discount_amount: number;
+  points_earned: number;
   notes: string;
   created_by: string | null;
   created_by_name: string | null;
@@ -394,6 +413,10 @@ export interface CreateOrderPayload {
   notes: string;
   items: OrderItemInput[];
   payments: PaymentInput[];
+  customer_id?: string | null;
+  promotion_id?: string | null;
+  promotion_code?: string | null;
+  points_to_redeem?: number;
 }
 
 export interface ListOrdersParams {
@@ -982,4 +1005,179 @@ export interface RecipesCostAnalysisResponse {
   average_food_cost_percent: number;
   items: MenuCostAnalysisItem[];
   theoretical_vs_actual: TheoreticalVsActualSummary;
+}
+
+// =====================================================================
+// Phase 4: CRM, Loyalty & Promotions
+// =====================================================================
+
+export type CustomerTier = 'member' | 'silver' | 'gold';
+export type LoyaltyTxType =
+  | 'earn'
+  | 'redeem'
+  | 'refund_clawback'
+  | 'refund_restore'
+  | 'manual_adjust';
+export type PromoType = 'voucher' | 'happy_hour' | 'combo';
+export type PromoDiscountType = 'percent' | 'fixed';
+
+export interface Customer {
+  id: string;
+  phone: string;
+  full_name: string;
+  birthday: string | null;
+  notes: string;
+  tier: CustomerTier;
+  points_balance: number;
+  lifetime_points: number;
+  total_spent: number;
+  visit_count: number;
+  last_visit_at: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CustomerSummaryStats {
+  total_customers: number;
+  member_count: number;
+  silver_count: number;
+  gold_count: number;
+}
+
+export interface CustomerListResponse {
+  items: Customer[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  summary: CustomerSummaryStats;
+}
+
+export interface CustomerLookupResponse {
+  customer: Customer | null;
+}
+
+export interface CustomerRecentOrder {
+  id: string;
+  invoice_number: string;
+  channel: OrderChannel;
+  status: OrderStatus;
+  total_amount: number;
+  promotion_code_snapshot: string | null;
+  promotion_discount_amount: number;
+  points_redeemed: number;
+  points_earned: number;
+  paid_at: string | null;
+  created_at: string;
+}
+
+export interface FavoriteProductItem {
+  product_id: string | null;
+  product_name: string;
+  total_quantity: number;
+  total_spent: number;
+}
+
+export interface LoyaltyTransactionEntry {
+  id: string;
+  customer_id: string;
+  order_id: string | null;
+  invoice_number: string | null;
+  tx_type: LoyaltyTxType;
+  points_delta: number;
+  balance_after: number;
+  note: string;
+  created_by: string | null;
+  created_by_name: string | null;
+  created_at: string;
+}
+
+export interface CustomerDetail extends Customer {
+  recent_orders: CustomerRecentOrder[];
+  favorite_products: FavoriteProductItem[];
+  loyalty_transactions: LoyaltyTransactionEntry[];
+}
+
+export interface SaveCustomerPayload {
+  phone: string;
+  full_name: string;
+  birthday?: string | null;
+  clear_birthday?: boolean;
+  notes?: string;
+  is_active?: boolean;
+}
+
+export interface ComboItemRequirement {
+  product_id: string;
+  min_quantity: number;
+}
+
+export interface ComboItemView {
+  product_id: string;
+  product_sku: string | null;
+  product_name: string | null;
+  min_quantity: number;
+}
+
+export interface Promotion {
+  id: string;
+  code: string | null;
+  name: string;
+  description: string;
+  promo_type: PromoType;
+  discount_type: PromoDiscountType;
+  discount_value: number;
+  max_discount_amount: number | null;
+  min_order_amount: number;
+  happy_hour_start: string | null;
+  happy_hour_end: string | null;
+  combo_items_json: string;
+  combo_items: ComboItemView[];
+  start_at: string | null;
+  end_at: string | null;
+  usage_limit: number | null;
+  usage_count: number;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SavePromotionPayload {
+  code?: string | null;
+  name: string;
+  description?: string;
+  promo_type: PromoType;
+  discount_type: PromoDiscountType;
+  discount_value: number;
+  max_discount_amount?: number | null;
+  clear_max_discount?: boolean;
+  min_order_amount?: number;
+  happy_hour_start?: string | null;
+  happy_hour_end?: string | null;
+  combo_items?: ComboItemRequirement[];
+  start_at?: string | null;
+  clear_start_at?: boolean;
+  end_at?: string | null;
+  clear_end_at?: boolean;
+  usage_limit?: number | null;
+  clear_usage_limit?: boolean;
+  is_active?: boolean;
+}
+
+export interface EvaluatedPromotion {
+  promotion: Promotion;
+  discount_amount: number;
+}
+
+export interface EvaluatePromotionsResponse {
+  evaluated_hhmm: string;
+  eligible: EvaluatedPromotion[];
+  code_error: string | null;
+}
+
+export interface DeletePromotionResponse {
+  deleted: boolean;
+  deactivated: boolean;
+  promotion: Promotion | null;
 }

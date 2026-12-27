@@ -13,6 +13,7 @@ import { KdsPage } from './pages/KdsPage';
 import { ShiftsPage } from './pages/ShiftsPage';
 import { InventoryPage } from './pages/InventoryPage';
 import { SuppliersPage } from './pages/SuppliersPage';
+import { CustomersPage } from './pages/CustomersPage';
 import { UsersPage } from './pages/UsersPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { AuditLogsPage } from './pages/AuditLogsPage';
@@ -130,6 +131,17 @@ export function App() {
                 <ProtectedRoute allowedRoles={['admin', 'manager']}>
                   <AdminLayout>
                     <SuppliersPage />
+                  </AdminLayout>
+                </ProtectedRoute>
+              }
+            />
+
+            <Route
+              path="/crm"
+              element={
+                <ProtectedRoute allowedRoles={['admin', 'manager', 'cashier']}>
+                  <AdminLayout>
+                    <CustomersPage />
                   </AdminLayout>
                 </ProtectedRoute>
               }

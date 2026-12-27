@@ -1,11 +1,13 @@
 pub mod audit;
 pub mod auth;
 pub mod cash_ledger;
+pub mod crm;
 pub mod health;
 pub mod inventory;
 pub mod kds;
 pub mod menu;
 pub mod orders;
+pub mod promotions;
 pub mod recipes;
 pub mod settings;
 pub mod shifts;
@@ -215,7 +217,32 @@ pub fn create_router(db: DbPool, config: Config) -> Router {
             "/products/{id}/recipes",
             get(recipes::get_product_recipes).put(recipes::update_product_recipes),
         )
-        .route("/recipes/cost-analysis", get(recipes::cost_analysis));
+        .route("/recipes/cost-analysis", get(recipes::cost_analysis))
+        // Phase 4: CRM, Loyalty & Promotions
+        .route(
+            "/customers",
+            get(crm::list_customers).post(crm::create_customer),
+        )
+        .route("/customers/lookup", get(crm::lookup_customer))
+        .route(
+            "/customers/{id}",
+            get(crm::get_customer)
+                .put(crm::update_customer)
+                .patch(crm::update_customer),
+        )
+        .route("/customers/{id}/adjust-points", post(crm::adjust_points))
+        .route(
+            "/promotions",
+            get(promotions::list_promotions).post(promotions::create_promotion),
+        )
+        .route("/promotions/evaluate", post(promotions::evaluate_promotions))
+        .route(
+            "/promotions/{id}",
+            get(promotions::get_promotion)
+                .put(promotions::update_promotion)
+                .patch(promotions::update_promotion)
+                .delete(promotions::delete_promotion),
+        );
 
     Router::new()
         .nest("/api", api_routes)

@@ -2440,3 +2440,394 @@ async fn phase3_bom_snapshot_deduct_refund_waste_stocktake_and_negative_stock_wo
     assert_eq!(analysis["theoretical_vs_actual"]["total_waste_cost"], 20_000);
     assert_eq!(analysis["theoretical_vs_actual"]["total_stocktake_variance_cost"], 8_000);
 }
+
+#[tokio::test]
+async fn phase4_crm_loyalty_tier_upgrade_adjust_and_refund_reversal_work() {
+    let (app, _db) = setup_app().await;
+
+    let admin_token = login_with_password(&app, "admin", "admin123").await;
+    let manager_token = login_with_password(&app, "manager", "manager123").await;
+    let cashier_token = login_with_password(&app, "cashier", "cashier123").await;
+    let barista_token = login_with_password(&app, "barista", "barista123").await;
+
+    // Seed check: 4 customers & 3 promotions
+    let (st, cust_list) = send_json(&app, Method::GET, "/api/customers", Some(&cashier_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(cust_list["total"], 4);
+    assert_eq!(cust_list["summary"]["gold_count"], 1);
+    assert_eq!(cust_list["summary"]["silver_count"], 1);
+
+    // Barista forbidden on CRM create
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/customers",
+        Some(&barista_token),
+        Some(json!({ "phone": "0988777666", "full_name": "Test Barista" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Lower loyalty thresholds for fast tier upgrade test (silver=50k, gold=100k, VAT=10%)
+    let (st, settings_res) = send_json(
+        &app,
+        Method::PUT,
+        "/api/settings",
+        Some(&admin_token),
+        Some(json!({
+            "store_name": "Cà Phê Mộc",
+            "address": "Q1",
+            "phone": "0901234567",
+            "bank_bin": "970422",
+            "bank_account_no": "0901234567",
+            "bank_account_name": "NGUYEN MINH QUAN",
+            "vat_percent": 10,
+            "receipt_paper_width": "80mm",
+            "receipt_footer": "Cảm ơn",
+            "timezone": "Asia/Ho_Chi_Minh",
+            "loyalty_earn_vnd_per_point": 10000,
+            "loyalty_redeem_vnd_per_point": 1000,
+            "loyalty_silver_threshold": 50000,
+            "loyalty_gold_threshold": 100000
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(settings_res["loyalty_gold_threshold"], 100_000);
+
+    // Create customer with spaces & dashes -> normalized phone
+    let (st, created) = send_json(
+        &app,
+        Method::POST,
+        "/api/customers",
+        Some(&cashier_token),
+        Some(json!({
+            "phone": "0912 345-678",
+            "full_name": "Đặng Thảo Nhiên",
+            "birthday": "1998-05-20",
+            "notes": "Thích ít đá"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let cid = created["id"].as_str().unwrap().to_string();
+    assert_eq!(created["phone"], "0912345678");
+    assert_eq!(created["tier"], "member");
+
+    // Duplicate phone after normalization -> 409 Conflict
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/customers",
+        Some(&cashier_token),
+        Some(json!({ "phone": "0912345678", "full_name": "Trùng SĐT" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    // Lookup existing & missing returns 200 { customer: ... | null }
+    let (st, lk) = send_json(&app, Method::GET, "/api/customers/lookup?phone=0912-345%20678", Some(&cashier_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(lk["customer"]["id"], cid);
+    let (st, lk_miss) = send_json(&app, Method::GET, "/api/customers/lookup?phone=0999999999", Some(&cashier_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(lk_miss["customer"].is_null());
+
+    // Vietnamese unicode search works
+    let (st, search_res) = send_json(&app, Method::GET, "/api/customers?search=thảo", Some(&cashier_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let items = search_res["items"].as_array().unwrap();
+    assert!(items.iter().any(|c| c["id"] == cid));
+
+    // Cashier forbidden on adjust-points and changing is_active
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/customers/{}/adjust-points", cid),
+        Some(&cashier_token),
+        Some(json!({ "points_delta": 20, "note": "Không được phép" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/customers/{}", cid),
+        Some(&cashier_token),
+        Some(json!({ "is_active": false })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Manager adjusts points +30; deducting -50 -> 400 (cannot go negative)
+    let (st, adj) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/customers/{}/adjust-points", cid),
+        Some(&manager_token),
+        Some(json!({ "points_delta": 30, "note": "Quà khai trương" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(adj["customer"]["points_balance"], 30);
+
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/customers/{}/adjust-points", cid),
+        Some(&manager_token),
+        Some(json!({ "points_delta": -50, "note": "Âm điểm" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Find product CF02 (35,000 VND)
+    let (_, products) = send_json(&app, Method::GET, "/api/products", Some(&admin_token), None).await;
+    let cf02 = products
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["sku"] == "CF02")
+        .unwrap();
+    let cf02_id = cf02["id"].as_str().unwrap().to_string();
+
+    // Order 1: 2x CF02 (70,000), redeem 10 pts (10,000) -> taxable 60,000 -> VAT 10% = 6,000 -> total 66,000
+    // Earn = 66,000 / 10,000 = 6 pts. Balance = 30 - 10 + 6 = 26. total_spent = 66,000 -> SILVER!
+    let (st, o1) = send_json(
+        &app,
+        Method::POST,
+        "/api/orders",
+        Some(&cashier_token),
+        Some(json!({
+            "channel": "take_away",
+            "customer_id": cid,
+            "points_to_redeem": 10,
+            "items": [{ "product_id": cf02_id, "quantity": 2 }],
+            "payments": [{ "method": "cash", "amount": 66000, "cash_received": 100000 }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(o1["points_redeemed"], 10);
+    assert_eq!(o1["points_discount_amount"], 10_000);
+    assert_eq!(o1["vat_amount"], 6_000);
+    assert_eq!(o1["total_amount"], 66_000);
+    assert_eq!(o1["points_earned"], 6);
+    let o1_id = o1["id"].as_str().unwrap().to_string();
+
+    let (st, detail1) = send_json(&app, Method::GET, &format!("/api/customers/{}", cid), Some(&cashier_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(detail1["points_balance"], 26);
+    assert_eq!(detail1["total_spent"], 66_000);
+    assert_eq!(detail1["visit_count"], 1);
+    assert_eq!(detail1["tier"], "silver");
+    assert_eq!(detail1["favorite_products"][0]["total_quantity"], 2);
+
+    // Order 2: 2x CF02 (70,000), VAT 10% = 7,000 -> total 77,000 -> total_spent = 143,000 -> GOLD!
+    let (st, o2) = send_json(
+        &app,
+        Method::POST,
+        "/api/orders",
+        Some(&cashier_token),
+        Some(json!({
+            "channel": "take_away",
+            "customer_id": cid,
+            "items": [{ "product_id": cf02_id, "quantity": 2 }],
+            "payments": [{ "method": "bank_transfer", "amount": 77000 }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(o2["points_earned"], 7);
+    let (_, detail2) = send_json(&app, Method::GET, &format!("/api/customers/{}", cid), Some(&cashier_token), None).await;
+    assert_eq!(detail2["tier"], "gold");
+    assert_eq!(detail2["points_balance"], 33);
+    assert_eq!(detail2["total_spent"], 143_000);
+
+    // Refund Order 1: restore 10 pts, clawback 6 pts -> 33 + 10 - 6 = 37; total_spent = 143,000 - 66,000 = 77,000 -> SILVER!
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/orders/{}/refund", o1_id),
+        Some(&manager_token),
+        Some(json!({ "reason": "Khách đổi ý" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, detail3) = send_json(&app, Method::GET, &format!("/api/customers/{}", cid), Some(&cashier_token), None).await;
+    assert_eq!(detail3["points_balance"], 37);
+    assert_eq!(detail3["total_spent"], 77_000);
+    assert_eq!(detail3["tier"], "silver");
+}
+
+#[tokio::test]
+async fn phase4_promotions_voucher_happy_hour_combo_and_totals_work() {
+    let (app, _db) = setup_app().await;
+
+    let admin_token = login_with_password(&app, "admin", "admin123").await;
+    let manager_token = login_with_password(&app, "manager", "manager123").await;
+    let cashier_token = login_with_password(&app, "cashier", "cashier123").await;
+
+    let (_, products) = send_json(&app, Method::GET, "/api/products", Some(&admin_token), None).await;
+    let cf02_id = products.as_array().unwrap().iter().find(|p| p["sku"] == "CF02").unwrap()["id"].as_str().unwrap().to_string();
+    let bk01_id = products.as_array().unwrap().iter().find(|p| p["sku"] == "BK01").unwrap()["id"].as_str().unwrap().to_string();
+
+    // Seeded promotions count = 3
+    let (st, promos) = send_json(&app, Method::GET, "/api/promotions", Some(&cashier_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(promos.as_array().unwrap().len(), 3);
+
+    // Evaluate Happy Hour inside (15:00) vs outside (10:00) + Combo (CF02 + BK01) + Voucher CHAOBAN15
+    let (st, eval_in) = send_json(
+        &app,
+        Method::POST,
+        "/api/promotions/evaluate",
+        Some(&cashier_token),
+        Some(json!({
+            "items": [
+                { "product_id": cf02_id, "quantity": 1 },
+                { "product_id": bk01_id, "quantity": 1 }
+            ],
+            "subtotal": 70000,
+            "code": "chaoban15",
+            "now_hhmm": "15:00"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(eval_in["code_error"].is_null());
+    // All 3 eligible: Combo (-15,000), Voucher (-10,500), Happy Hour (-10,500)
+    assert_eq!(eval_in["eligible"].as_array().unwrap().len(), 3);
+
+    let (st, eval_out) = send_json(
+        &app,
+        Method::POST,
+        "/api/promotions/evaluate",
+        Some(&cashier_token),
+        Some(json!({
+            "items": [{ "product_id": cf02_id, "quantity": 1 }],
+            "subtotal": 35000,
+            "code": "CHAOBAN15",
+            "now_hhmm": "10:00"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    // Outside happy hour, missing BK01 for combo, subtotal < 50k for voucher
+    assert_eq!(eval_out["eligible"].as_array().unwrap().len(), 0);
+    assert!(eval_out["code_error"].as_str().is_some());
+
+    // Cashier cannot create promotions
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/promotions",
+        Some(&cashier_token),
+        Some(json!({
+            "code": "NOPE",
+            "name": "No",
+            "promo_type": "voucher",
+            "discount_type": "fixed",
+            "discount_value": 5000
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Create voucher with usage_limit = 1
+    let (st, limited_v) = send_json(
+        &app,
+        Method::POST,
+        "/api/promotions",
+        Some(&manager_token),
+        Some(json!({
+            "code": "onlyone",
+            "name": "Giảm 1 lần duy nhất",
+            "promo_type": "voucher",
+            "discount_type": "fixed",
+            "discount_value": 10000,
+            "min_order_amount": 30000,
+            "usage_limit": 1
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(limited_v["code"], "ONLYONE");
+    let v_id = limited_v["id"].as_str().unwrap().to_string();
+
+    // Update VAT to 10% and apply ONLYONE (10k) + manual fixed discount (5k) on CF02+BK01 (70k)
+    let _ = send_json(
+        &app,
+        Method::PUT,
+        "/api/settings",
+        Some(&admin_token),
+        Some(json!({
+            "store_name": "Cà Phê Mộc",
+            "address": "Q1",
+            "phone": "0901234567",
+            "bank_bin": "970422",
+            "bank_account_no": "0901234567",
+            "bank_account_name": "NGUYEN MINH QUAN",
+            "vat_percent": 10,
+            "receipt_paper_width": "80mm",
+            "receipt_footer": "Cảm ơn",
+            "timezone": "Asia/Ho_Chi_Minh"
+        })),
+    )
+    .await;
+
+    // subtotal=70k, manual=5k, promo=10k -> taxable=55k -> VAT=5,500 -> total=60,500
+    let (st, order) = send_json(
+        &app,
+        Method::POST,
+        "/api/orders",
+        Some(&cashier_token),
+        Some(json!({
+            "channel": "take_away",
+            "discount_type": "fixed",
+            "discount_value": 5000,
+            "promotion_code": "onlyone",
+            "items": [
+                { "product_id": cf02_id, "quantity": 1 },
+                { "product_id": bk01_id, "quantity": 1 }
+            ],
+            "payments": [{ "method": "card", "amount": 60500 }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(order["discount_amount"], 5_000);
+    assert_eq!(order["promotion_discount_amount"], 10_000);
+    assert_eq!(order["promotion_code_snapshot"], "ONLYONE");
+    assert_eq!(order["vat_amount"], 5_500);
+    assert_eq!(order["total_amount"], 60_500);
+
+    // Second use of ONLYONE must fail (usage_limit = 1 reached)
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/orders",
+        Some(&cashier_token),
+        Some(json!({
+            "channel": "take_away",
+            "promotion_code": "ONLYONE",
+            "items": [{ "product_id": cf02_id, "quantity": 1 }],
+            "payments": [{ "method": "cash", "amount": 25000 }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Deleting a promotion referenced by an order soft-deactivates it instead of losing history
+    let (st, del_res) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/promotions/{}", v_id),
+        Some(&manager_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(del_res["deactivated"], true);
+    assert_eq!(del_res["deleted"], false);
+}

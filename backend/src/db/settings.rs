@@ -38,6 +38,10 @@ impl DbPool {
             receipt_paper_width: "80mm".to_string(),
             receipt_footer: "Cảm ơn quý khách đã ghé thăm! Hẹn gặp lại.".to_string(),
             timezone: default_timezone.to_string(),
+            loyalty_earn_vnd_per_point: 10_000,
+            loyalty_redeem_vnd_per_point: 1_000,
+            loyalty_silver_threshold: 2_000_000,
+            loyalty_gold_threshold: 5_000_000,
             updated_at: now,
         };
 
@@ -51,7 +55,9 @@ impl DbPool {
             Self::Sqlite(pool) => {
                 sqlx::query_as::<_, StoreSettings>(
                     "SELECT id, store_name, address, phone, bank_bin, bank_account_no, bank_account_name,
-                            vat_percent, receipt_paper_width, receipt_footer, timezone, updated_at
+                            vat_percent, receipt_paper_width, receipt_footer, timezone,
+                            loyalty_earn_vnd_per_point, loyalty_redeem_vnd_per_point,
+                            loyalty_silver_threshold, loyalty_gold_threshold, updated_at
                      FROM store_settings WHERE id = 1",
                 )
                 .fetch_optional(pool)
@@ -60,7 +66,9 @@ impl DbPool {
             Self::Postgres(pool) => {
                 sqlx::query_as::<_, StoreSettings>(
                     "SELECT id, store_name, address, phone, bank_bin, bank_account_no, bank_account_name,
-                            vat_percent, receipt_paper_width, receipt_footer, timezone, updated_at
+                            vat_percent, receipt_paper_width, receipt_footer, timezone,
+                            loyalty_earn_vnd_per_point, loyalty_redeem_vnd_per_point,
+                            loyalty_silver_threshold, loyalty_gold_threshold, updated_at
                      FROM store_settings WHERE id = 1",
                 )
                 .fetch_optional(pool)
@@ -85,6 +93,10 @@ impl DbPool {
             receipt_paper_width: "80mm".to_string(),
             receipt_footer: "Cảm ơn quý khách đã ghé thăm!".to_string(),
             timezone: default_timezone.to_string(),
+            loyalty_earn_vnd_per_point: 10_000,
+            loyalty_redeem_vnd_per_point: 1_000,
+            loyalty_silver_threshold: 2_000_000,
+            loyalty_gold_threshold: 5_000_000,
             updated_at: Utc::now(),
         })
     }
@@ -93,6 +105,7 @@ impl DbPool {
         &self,
         req: UpdateStoreSettingsRequest,
     ) -> AppResult<StoreSettings> {
+        let existing = self.get_store_settings(&req.timezone).await?;
         let store_name = req.store_name.trim().to_string();
         if store_name.is_empty() {
             return Err(AppError::BadRequest(
@@ -123,6 +136,39 @@ impl DbPool {
             ));
         }
 
+        let loyalty_earn = req
+            .loyalty_earn_vnd_per_point
+            .unwrap_or(existing.loyalty_earn_vnd_per_point);
+        if loyalty_earn < 0 {
+            return Err(AppError::BadRequest(
+                "Mức chi tiêu để tích 1 điểm không được âm.".to_string(),
+            ));
+        }
+        let loyalty_redeem = req
+            .loyalty_redeem_vnd_per_point
+            .unwrap_or(existing.loyalty_redeem_vnd_per_point);
+        if loyalty_redeem < 0 {
+            return Err(AppError::BadRequest(
+                "Giá trị quy đổi 1 điểm sang VNĐ không được âm.".to_string(),
+            ));
+        }
+        let silver_threshold = req
+            .loyalty_silver_threshold
+            .unwrap_or(existing.loyalty_silver_threshold);
+        let gold_threshold = req
+            .loyalty_gold_threshold
+            .unwrap_or(existing.loyalty_gold_threshold);
+        if silver_threshold < 0 || gold_threshold < 0 {
+            return Err(AppError::BadRequest(
+                "Ngưỡng chi tiêu lên hạng Bạc / Vàng không được âm.".to_string(),
+            ));
+        }
+        if gold_threshold < silver_threshold {
+            return Err(AppError::BadRequest(
+                "Ngưỡng hạng Vàng phải lớn hơn hoặc bằng ngưỡng hạng Bạc.".to_string(),
+            ));
+        }
+
         let settings = StoreSettings {
             id: 1,
             store_name,
@@ -135,6 +181,10 @@ impl DbPool {
             receipt_paper_width: paper_width,
             receipt_footer: req.receipt_footer.trim().to_string(),
             timezone,
+            loyalty_earn_vnd_per_point: loyalty_earn,
+            loyalty_redeem_vnd_per_point: loyalty_redeem,
+            loyalty_silver_threshold: silver_threshold,
+            loyalty_gold_threshold: gold_threshold,
             updated_at: Utc::now(),
         };
 
@@ -148,8 +198,10 @@ impl DbPool {
                 sqlx::query(
                     "INSERT INTO store_settings (
                         id, store_name, address, phone, bank_bin, bank_account_no, bank_account_name,
-                        vat_percent, receipt_paper_width, receipt_footer, timezone, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        vat_percent, receipt_paper_width, receipt_footer, timezone,
+                        loyalty_earn_vnd_per_point, loyalty_redeem_vnd_per_point,
+                        loyalty_silver_threshold, loyalty_gold_threshold, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET
                         store_name = excluded.store_name,
                         address = excluded.address,
@@ -161,6 +213,10 @@ impl DbPool {
                         receipt_paper_width = excluded.receipt_paper_width,
                         receipt_footer = excluded.receipt_footer,
                         timezone = excluded.timezone,
+                        loyalty_earn_vnd_per_point = excluded.loyalty_earn_vnd_per_point,
+                        loyalty_redeem_vnd_per_point = excluded.loyalty_redeem_vnd_per_point,
+                        loyalty_silver_threshold = excluded.loyalty_silver_threshold,
+                        loyalty_gold_threshold = excluded.loyalty_gold_threshold,
                         updated_at = excluded.updated_at",
                 )
                 .bind(s.id)
@@ -174,6 +230,10 @@ impl DbPool {
                 .bind(&s.receipt_paper_width)
                 .bind(&s.receipt_footer)
                 .bind(&s.timezone)
+                .bind(s.loyalty_earn_vnd_per_point)
+                .bind(s.loyalty_redeem_vnd_per_point)
+                .bind(s.loyalty_silver_threshold)
+                .bind(s.loyalty_gold_threshold)
                 .bind(s.updated_at)
                 .execute(pool)
                 .await?;
@@ -182,8 +242,10 @@ impl DbPool {
                 sqlx::query(
                     "INSERT INTO store_settings (
                         id, store_name, address, phone, bank_bin, bank_account_no, bank_account_name,
-                        vat_percent, receipt_paper_width, receipt_footer, timezone, updated_at
-                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                        vat_percent, receipt_paper_width, receipt_footer, timezone,
+                        loyalty_earn_vnd_per_point, loyalty_redeem_vnd_per_point,
+                        loyalty_silver_threshold, loyalty_gold_threshold, updated_at
+                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
                     ON CONFLICT(id) DO UPDATE SET
                         store_name = EXCLUDED.store_name,
                         address = EXCLUDED.address,
@@ -195,6 +257,10 @@ impl DbPool {
                         receipt_paper_width = EXCLUDED.receipt_paper_width,
                         receipt_footer = EXCLUDED.receipt_footer,
                         timezone = EXCLUDED.timezone,
+                        loyalty_earn_vnd_per_point = EXCLUDED.loyalty_earn_vnd_per_point,
+                        loyalty_redeem_vnd_per_point = EXCLUDED.loyalty_redeem_vnd_per_point,
+                        loyalty_silver_threshold = EXCLUDED.loyalty_silver_threshold,
+                        loyalty_gold_threshold = EXCLUDED.loyalty_gold_threshold,
                         updated_at = EXCLUDED.updated_at",
                 )
                 .bind(s.id)
@@ -208,6 +274,10 @@ impl DbPool {
                 .bind(&s.receipt_paper_width)
                 .bind(&s.receipt_footer)
                 .bind(&s.timezone)
+                .bind(s.loyalty_earn_vnd_per_point)
+                .bind(s.loyalty_redeem_vnd_per_point)
+                .bind(s.loyalty_silver_threshold)
+                .bind(s.loyalty_gold_threshold)
                 .bind(s.updated_at)
                 .execute(pool)
                 .await?;

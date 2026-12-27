@@ -45,6 +45,10 @@ pub async fn update_settings(
                 "vat_percent": updated.vat_percent,
                 "receipt_paper_width": updated.receipt_paper_width,
                 "timezone": updated.timezone,
+                "loyalty_earn_vnd_per_point": updated.loyalty_earn_vnd_per_point,
+                "loyalty_redeem_vnd_per_point": updated.loyalty_redeem_vnd_per_point,
+                "loyalty_silver_threshold": updated.loyalty_silver_threshold,
+                "loyalty_gold_threshold": updated.loyalty_gold_threshold,
             }),
         })
         .await?;

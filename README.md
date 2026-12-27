@@ -5,8 +5,8 @@ Nền tảng quản lý quán cà phê theo lộ trình cuốn chiếu **Phase 0
 - **Frontend**: React 19 + TypeScript + Vite 6 + **Tailwind CSS v4** (`@tailwindcss/vite`) + `react-router-dom` + `@tanstack/react-query` + `recharts` + `lucide-react`.
 - **Ngôn ngữ & Tiền tệ mặc định**: Tiếng Việt — **VNĐ (`₫`)** (toàn bộ tiền tệ lưu kiểu số nguyên `INTEGER` / `BIGINT`), múi giờ `Asia/Ho_Chi_Minh`.
 
-> **Trạng thái hiện tại:** Đã hoàn thành triển khai **Phase 0** (QA độc lập `92/92 PASS`), **Phase 1 — MVP Vận hành Quán** (QA độc lập `95/95 PASS`), **Phase 2 — Quầy Pha chế Realtime (KDS) & Quản lý Ca / Bàn giao PIN** (QA độc lập `80/80 PASS`) và **Phase 3 — Quản lý Kho Nguyên liệu, Động cơ Giá vốn (WAC + BOM Snapshot) & Nhà cung cấp + Công nợ** (đang chờ review & QA độc lập Phase 3).  
-> Xem tài liệu kỹ thuật tại [docs/PHASE_0_SUMMARY.md](docs/PHASE_0_SUMMARY.md), [docs/PHASE_1_SUMMARY.md](docs/PHASE_1_SUMMARY.md), [docs/PHASE_2_SUMMARY.md](docs/PHASE_2_SUMMARY.md) và [docs/PHASE_3_SUMMARY.md](docs/PHASE_3_SUMMARY.md).
+> **Trạng thái hiện tại:** Đã hoàn thành triển khai **Phase 0** (`92/92 PASS`), **Phase 1 — MVP Vận hành Quán** (`95/95 PASS`), **Phase 2 — Quầy Pha chế Realtime (KDS) & Quản lý Ca / Bàn giao PIN** (`80/80 PASS`), **Phase 3 — Quản lý Kho, Giá vốn WAC/BOM & Nhà cung cấp + Công nợ** (`76/76 PASS`) và **Phase 4 — Khách hàng (CRM), Tích điểm & Hạng thành viên (Loyalty) & Khuyến mãi (Voucher, Happy Hour, Combo)** (đang chờ review & QA độc lập Phase 4).  
+> Xem tài liệu kỹ thuật tại [docs/PHASE_0_SUMMARY.md](docs/PHASE_0_SUMMARY.md), [docs/PHASE_1_SUMMARY.md](docs/PHASE_1_SUMMARY.md), [docs/PHASE_2_SUMMARY.md](docs/PHASE_2_SUMMARY.md), [docs/PHASE_3_SUMMARY.md](docs/PHASE_3_SUMMARY.md) và [docs/PHASE_4_SUMMARY.md](docs/PHASE_4_SUMMARY.md).
 
 ## Cấu trúc thư mục
 
@@ -17,14 +17,15 @@ dashboard/
 │   ├── PHASE_0_SUMMARY.md       # Tài liệu kỹ thuật & review Phase 0
 │   ├── PHASE_1_SUMMARY.md       # Tài liệu kỹ thuật & review Phase 1
 │   ├── PHASE_2_SUMMARY.md       # Tài liệu kỹ thuật & review Phase 2
-│   └── PHASE_3_SUMMARY.md       # Tài liệu kỹ thuật & review Phase 3
+│   ├── PHASE_3_SUMMARY.md       # Tài liệu kỹ thuật & review Phase 3
+│   └── PHASE_4_SUMMARY.md       # Tài liệu kỹ thuật & review Phase 4
 ├── backend/
 │   ├── Cargo.toml
 │   ├── Dockerfile
 │   ├── .env.example
 │   ├── migrations/
-│   │   ├── sqlite/              # Migration SQL song song cho SQLite (Phase 0–3)
-│   │   └── postgres/            # Migration SQL song song cho PostgreSQL (Phase 0–3)
+│   │   ├── sqlite/              # Migration SQL song song cho SQLite (Phase 0–4)
+│   │   └── postgres/            # Migration SQL song song cho PostgreSQL (Phase 0–4)
 │   └── src/
 │       ├── main.rs              # Entrypoint & HTTP server
 │       ├── config.rs            # HOST, PORT, DATABASE_URL, JWT_SECRET, STORE_TIMEZONE
@@ -34,7 +35,7 @@ dashboard/
 │       ├── db/                  # DbPool (Sqlite | Postgres) + domain repositories
 │       ├── models/              # Struct domain & DTO theo module
 │       ├── routes/              # REST API & SSE endpoints (/api/...)
-│       └── tests.rs             # Integration tests trên SQLite (14/14 PASS)
+│       └── tests.rs             # Integration tests trên SQLite (16/16 PASS)
 ├── frontend/
 │   ├── Dockerfile
 │   ├── nginx.conf               # Serve SPA + proxy /api -> backend:8080
@@ -62,6 +63,7 @@ Khi khởi động trên database trống, backend tự động seed (idempotent
 - Thực đơn quán cà phê: 5 danh mục, 15 món đặc trưng Việt Nam, Size `S`/`M`/`L`, 3 nhóm tùy chọn (`Mức đường`, `Mức đá`, `Topping`).
 - Sơ đồ bàn: 3 khu vực (`Tầng 1`, `Tầng 2`, `Sân vườn`) và 12 bàn.
 - Kho, Nhà cung cấp & BOM (Phase 3): 3 Nhà cung cấp mẫu (có sẵn VietQR), 12 nguyên liệu thiết yếu có quy đổi đơn vị & WAC thực tế, công thức BOM cho 6 món chủ lực (`CF02`, `CF03`, `ES01` + `Double`, `ES04`, `TR01`, `MC01`).
+- Khách hàng & Khuyến mãi (Phase 4): 4 khách hàng mẫu (`member`, `silver`, `gold`), Voucher `CHAOBAN15`, Happy Hour `Giờ Vàng Chiều 14h–17h`, và Combo `Combo Sáng Cà Phê + Croissant` (`CF02` + `BK01`).
 
 | Vai trò | Username | Mật khẩu | Mã PIN | Quyền hạn chính (Phase 0 – Phase 3) |
 | --- | --- | --- | --- | --- |
@@ -115,10 +117,11 @@ docker compose -f docker-compose.sqlite.yml up --build
 # Backend tests (SQLite in-memory)
 cd backend && cargo build && cargo test
 
-# Hồi quy Phase 0 (92), Phase 1 (95) & Phase 2 (80)
-python3 tests/phase0/run_all.py
-python3 tests/phase1/run_all.py
-python3 tests/phase2/run_all.py
+# Hồi quy Phase 0 (92), Phase 1 (95), Phase 2 (80) & Phase 3 (76)
+python3 -B tests/phase0/run_all.py
+python3 -B tests/phase1/run_all.py
+python3 -B tests/phase2/run_all.py
+python3 -B tests/phase3/run_all.py
 
 # Frontend type-check & build
 cd frontend && npm run build
@@ -134,5 +137,6 @@ cd frontend && npm run build
 - **Phase 2 (Shifts, Cash Movements & PIN Handover):** `/api/shifts`, `/api/shifts/current`, `/api/shifts/open`, `/api/shifts/current/movements`, `/api/shifts/current/close`, `/api/shifts/{id}`
 - **Phase 3 (Suppliers, Purchase Orders & Payables):** `/api/suppliers*`, `/api/suppliers/payables-summary`, `/api/suppliers/{id}/ingredients`, `/api/purchase-orders*`, `/api/purchase-orders/{id}/{receive,cancel,payments}`
 - **Phase 3 (Inventory, Waste, Stocktakes, BOM & Cost Analysis):** `/api/ingredients*`, `/api/inventory/{waste,transactions,alerts}`, `/api/stocktakes*`, `/api/products/{id}/recipes`, `/api/recipes/cost-analysis`
+- **Phase 4 (CRM, Loyalty & Promotions):** `/api/customers*`, `/api/customers/lookup?phone=...`, `/api/customers/{id}/adjust-points`, `/api/promotions*`, `/api/promotions/evaluate`
 
-Chi tiết hợp đồng API, bảng DB và checklist review xem tại [docs/PHASE_0_SUMMARY.md](docs/PHASE_0_SUMMARY.md), [docs/PHASE_1_SUMMARY.md](docs/PHASE_1_SUMMARY.md), [docs/PHASE_2_SUMMARY.md](docs/PHASE_2_SUMMARY.md) và [docs/PHASE_3_SUMMARY.md](docs/PHASE_3_SUMMARY.md).
+Chi tiết hợp đồng API, bảng DB và checklist review xem tại [docs/PHASE_0_SUMMARY.md](docs/PHASE_0_SUMMARY.md), [docs/PHASE_1_SUMMARY.md](docs/PHASE_1_SUMMARY.md), [docs/PHASE_2_SUMMARY.md](docs/PHASE_2_SUMMARY.md), [docs/PHASE_3_SUMMARY.md](docs/PHASE_3_SUMMARY.md) và [docs/PHASE_4_SUMMARY.md](docs/PHASE_4_SUMMARY.md).

@@ -13,7 +13,14 @@ import type {
   CreatePurchaseOrderPayload,
   CreateUserPayload,
   CurrentShiftResponse,
+  Customer,
+  CustomerDetail,
+  CustomerListResponse,
+  CustomerLookupResponse,
+  CustomerTier,
+  DeletePromotionResponse,
   DiscountType,
+  EvaluatePromotionsResponse,
   FundSource,
   HealthResponse,
   Ingredient,
@@ -41,14 +48,18 @@ import type {
   Product,
   ProductRecipesResponse,
   ProductStatus,
+  PromoType,
   PurchaseOrderDetail,
   PurchaseOrderListResponse,
   RecipesCostAnalysisResponse,
   SalesSummaryResponse,
+  SaveCustomerPayload,
   SaveIngredientPayload,
   SaveModifierGroupPayload,
   SaveProductPayload,
+  SavePromotionPayload,
   SaveSupplierPayload,
+  Promotion,
   ShiftDetail,
   ShiftListResponse,
   StocktakeDetail,
@@ -379,6 +390,12 @@ export const api = {
       discount_type?: DiscountType;
       discount_value?: number;
       notes?: string;
+      customer_id?: string | null;
+      clear_customer?: boolean;
+      promotion_id?: string | null;
+      promotion_code?: string | null;
+      clear_promotion?: boolean;
+      points_to_redeem?: number;
     },
   ) => request<OrderDetail>(`/orders/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(payload) }),
 
@@ -410,7 +427,18 @@ export const api = {
 
   payOrder: (
     orderId: string,
-    payload: { payments: PaymentInput[]; discount_type?: DiscountType; discount_value?: number; notes?: string },
+    payload: {
+      payments: PaymentInput[];
+      discount_type?: DiscountType;
+      discount_value?: number;
+      notes?: string;
+      customer_id?: string | null;
+      clear_customer?: boolean;
+      promotion_id?: string | null;
+      promotion_code?: string | null;
+      clear_promotion?: boolean;
+      points_to_redeem?: number;
+    },
   ) =>
     request<OrderDetail>(`/orders/${encodeURIComponent(orderId)}/pay`, {
       method: 'POST',
@@ -691,4 +719,85 @@ export const api = {
     }),
 
   getRecipesCostAnalysis: () => request<RecipesCostAnalysisResponse>('/recipes/cost-analysis'),
+
+  // Phase 4: CRM, Loyalty & Promotions
+  listCustomers: (params?: {
+    search?: string;
+    tier?: CustomerTier | '';
+    is_active?: 'true' | 'false' | '';
+    page?: number;
+    page_size?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.search?.trim()) qs.set('search', params.search.trim());
+    if (params?.tier) qs.set('tier', params.tier);
+    if (params?.is_active) qs.set('is_active', params.is_active);
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.page_size) qs.set('page_size', String(params.page_size));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<CustomerListResponse>(`/customers${suffix}`);
+  },
+
+  lookupCustomer: (phone: string) =>
+    request<CustomerLookupResponse>(`/customers/lookup?phone=${encodeURIComponent(phone)}`),
+
+  getCustomer: (id: string) => request<CustomerDetail>(`/customers/${encodeURIComponent(id)}`),
+
+  createCustomer: (payload: SaveCustomerPayload) =>
+    request<Customer>('/customers', { method: 'POST', body: JSON.stringify(payload) }),
+
+  updateCustomer: (id: string, payload: Partial<SaveCustomerPayload>) =>
+    request<Customer>(`/customers/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  adjustCustomerPoints: (id: string, pointsDelta: number, note: string) =>
+    request<{ customer: Customer; transaction: unknown }>(
+      `/customers/${encodeURIComponent(id)}/adjust-points`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ points_delta: pointsDelta, note }),
+      },
+    ),
+
+  listPromotions: (params?: {
+    promo_type?: PromoType | '';
+    active_only?: boolean;
+    search?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.promo_type) qs.set('promo_type', params.promo_type);
+    if (params?.active_only) qs.set('active_only', 'true');
+    if (params?.search?.trim()) qs.set('search', params.search.trim());
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<Promotion[]>(`/promotions${suffix}`);
+  },
+
+  getPromotion: (id: string) => request<Promotion>(`/promotions/${encodeURIComponent(id)}`),
+
+  createPromotion: (payload: SavePromotionPayload) =>
+    request<Promotion>('/promotions', { method: 'POST', body: JSON.stringify(payload) }),
+
+  updatePromotion: (id: string, payload: Partial<SavePromotionPayload>) =>
+    request<Promotion>(`/promotions/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  deletePromotion: (id: string) =>
+    request<DeletePromotionResponse>(`/promotions/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  evaluatePromotions: (payload: {
+    items: { product_id: string; quantity: number }[];
+    subtotal: number;
+    code?: string;
+    now_hhmm?: string;
+  }) =>
+    request<EvaluatePromotionsResponse>('/promotions/evaluate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };

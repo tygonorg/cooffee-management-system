@@ -65,6 +65,11 @@ pub async fn create_order(
                 "channel": detail.order.channel,
                 "status": detail.order.status,
                 "total_amount": detail.order.total_amount,
+                "customer_id": detail.order.customer_id,
+                "promotion_code": detail.order.promotion_code_snapshot,
+                "promotion_discount_amount": detail.order.promotion_discount_amount,
+                "points_redeemed": detail.order.points_redeemed,
+                "points_earned": detail.order.points_earned,
             }),
         })
         .await?;
@@ -100,7 +105,10 @@ pub async fn update_order(
     Json(payload): Json<UpdateOrderRequest>,
 ) -> AppResult<Json<OrderDetail>> {
     auth.require_roles(&[UserRole::Admin, UserRole::Manager, UserRole::Cashier])?;
-    let detail = state.db.update_order(&id, payload).await?;
+    let detail = state
+        .db
+        .update_order(&id, payload, &state.config.store_timezone)
+        .await?;
     state.realtime.publish(
         "order.items_updated",
         json!({
@@ -226,7 +234,10 @@ pub async fn pay_order(
     Json(payload): Json<PayOrderRequest>,
 ) -> AppResult<Json<OrderDetail>> {
     auth.require_roles(&[UserRole::Admin, UserRole::Manager, UserRole::Cashier])?;
-    let detail = state.db.pay_order(&id, payload, auth.id()).await?;
+    let detail = state
+        .db
+        .pay_order(&id, payload, auth.id(), &state.config.store_timezone)
+        .await?;
     state
         .db
         .record_audit_log(NewAuditLog {
@@ -239,6 +250,11 @@ pub async fn pay_order(
                 "total_amount": detail.order.total_amount,
                 "payment_count": detail.payments.len(),
                 "cash_ledger_count": detail.cash_ledger_entries.len(),
+                "customer_id": detail.order.customer_id,
+                "promotion_code": detail.order.promotion_code_snapshot,
+                "promotion_discount_amount": detail.order.promotion_discount_amount,
+                "points_redeemed": detail.order.points_redeemed,
+                "points_earned": detail.order.points_earned,
             }),
         })
         .await?;
@@ -295,7 +311,10 @@ pub async fn refund_order(
     auth.require_roles(&[UserRole::Admin, UserRole::Manager])?;
     let reason = payload.reason.trim().to_string();
     let restore_inventory = payload.restore_inventory.unwrap_or(false);
-    let (detail, refunded_cash) = state.db.refund_order(&id, payload, auth.id()).await?;
+    let (detail, refunded_cash) = state
+        .db
+        .refund_order(&id, payload, auth.id(), &state.config.store_timezone)
+        .await?;
     state
         .db
         .record_audit_log(NewAuditLog {
