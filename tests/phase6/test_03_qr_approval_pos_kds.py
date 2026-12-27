@@ -148,12 +148,12 @@ def run(runner: TestRunner, ctx: TestContext) -> None:
                 "order.created",
                 timeout=2.5,
                 predicate=lambda e: isinstance(e.json, dict)
-                and e.json.get("data", {}).get("order_id") == body["order"]["order"]["id"],
+                and e.json.get("data", {}).get("order_id") == body["order"]["id"],
             )
             f["approve_a_sse"] = (evt_rev, evt_ord, time.monotonic() - t0)
 
         assert_eq(body["created_new_order"], True, "Kịch bản A phải created_new_order=true")
-        ord_hdr = body["order"]["order"]
+        ord_hdr = body["order"]
         inv_prefix = vn_invoice_prefix()
         assert_true(
             re.match(rf"^{re.escape(inv_prefix)}\d{{4}}$", ord_hdr["invoice_number"]) is not None,
@@ -170,8 +170,8 @@ def run(runner: TestRunner, ctx: TestContext) -> None:
     def tc_030() -> None:
         f = _ensure_fixtures()
         barista_tok = ctx.ensure_demo_tokens()["barista"]
-        ord_id = f["approve_a_resp"]["order"]["order"]["id"]
-        inv_no = f["approve_a_resp"]["order"]["order"]["invoice_number"]
+        ord_id = f["approve_a_resp"]["order"]["id"]
+        inv_no = f["approve_a_resp"]["order"]["invoice_number"]
         req_id = f["req_new"]["id"]
 
         r_kds = ctx.client.request("GET", "/api/kds/queue", token=barista_tok)
@@ -187,8 +187,8 @@ def run(runner: TestRunner, ctx: TestContext) -> None:
     def tc_031() -> None:
         f = _ensure_fixtures()
         evt_rev, evt_ord, elapsed = f["approve_a_sse"]
-        ord_id = f["approve_a_resp"]["order"]["order"]["id"]
-        inv_no = f["approve_a_resp"]["order"]["order"]["invoice_number"]
+        ord_id = f["approve_a_resp"]["order"]["id"]
+        inv_no = f["approve_a_resp"]["order"]["invoice_number"]
         assert_true(elapsed < 2.5, f"SSE duyệt A trễ quá lâu: {elapsed:.2f}s")
         assert_eq(evt_rev.json["data"].get("status"), "approved", "qr_order.reviewed status sai")
         assert_eq(evt_rev.json["data"].get("created_new_order"), True, "created_new_order sai")
@@ -212,9 +212,9 @@ def run(runner: TestRunner, ctx: TestContext) -> None:
             },
         )
         assert_status(r_init, 201, "create open order on table_merge")
-        open_order_id = r_init.json_body["order"]["id"]
-        open_invoice = r_init.json_body["order"]["invoice_number"]
-        initial_subtotal = r_init.json_body["order"]["subtotal"]
+        open_order_id = r_init.json_body["id"]
+        open_invoice = r_init.json_body["invoice_number"]
+        initial_subtotal = r_init.json_body["subtotal"]
         assert_eq(initial_subtotal, 30_000, "Initial subtotal phải 30,000")
 
         req_m = _submit_qr(ctx, f["table_merge"]["qr_token"], f["prod_b"]["id"], qty=2, customer_name="Khách Gọi Thêm")
@@ -243,9 +243,9 @@ def run(runner: TestRunner, ctx: TestContext) -> None:
             f["approve_b_sse"] = (evt_rev, evt_upd, time.monotonic() - t0)
 
         assert_eq(body["created_new_order"], False, "Kịch bản B phải created_new_order=false (gộp đơn)")
-        assert_eq(body["order"]["order"]["id"], open_order_id, "Phải gộp vào chính đơn open cũ")
-        assert_eq(body["order"]["order"]["invoice_number"], open_invoice, "Không được tạo mã hóa đơn thứ 2")
-        assert_eq(body["order"]["order"]["subtotal"], 30_000 + 90_000, "Subtotal sau gộp phải = 120,000")
+        assert_eq(body["order"]["id"], open_order_id, "Phải gộp vào chính đơn open cũ")
+        assert_eq(body["order"]["invoice_number"], open_invoice, "Không được tạo mã hóa đơn thứ 2")
+        assert_eq(body["order"]["subtotal"], 30_000 + 90_000, "Subtotal sau gộp phải = 120,000")
         assert_eq(body["request"]["approved_order_id"], open_order_id, "approved_order_id phải trỏ đúng đơn cũ")
 
         # Confirm only 1 open order exists on table_merge
@@ -261,7 +261,7 @@ def run(runner: TestRunner, ctx: TestContext) -> None:
     def tc_033() -> None:
         f = _ensure_fixtures()
         evt_rev, evt_upd, elapsed = f["approve_b_sse"]
-        open_order_id = f["approve_b_resp"]["order"]["order"]["id"]
+        open_order_id = f["approve_b_resp"]["order"]["id"]
         assert_true(elapsed < 2.5, f"SSE duyệt B trễ quá lâu: {elapsed:.2f}s")
         assert_eq(evt_rev.json["data"].get("status"), "approved", "qr_order.reviewed status sai")
         assert_eq(evt_rev.json["data"].get("created_new_order"), False, "created_new_order phải false")
