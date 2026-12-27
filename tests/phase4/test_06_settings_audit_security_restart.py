@@ -163,7 +163,7 @@ def run(runner: TestRunner, ctx: TestContext) -> None:
         )
         adjust_qa_points(ctx, c["id"], 25, "Audit adjust")
 
-        logs = iter_all_audit_logs(ctx.client, tok)
+        logs = list(iter_all_audit_logs(ctx.client, tok))
         for action in ("customer.create", "customer.update", "customer.adjust_points"):
             matched = find_audit_logs(logs, action=action, entity_id=c["id"])
             assert_true(len(matched) >= 1, f"Thiếu audit log {action} cho customer {c['id']}")
@@ -191,7 +191,7 @@ def run(runner: TestRunner, ctx: TestContext) -> None:
         )
         assert_status(ctx.client.request("DELETE", f"/api/promotions/{p_unused['id']}", token=tok), 200, "delete unused promo")
 
-        logs = iter_all_audit_logs(ctx.client, tok)
+        logs = list(iter_all_audit_logs(ctx.client, tok))
         for action in ("promotion.create", "promotion.update", "promotion.delete"):
             matched = find_audit_logs(logs, action=action, entity_id=p_unused["id"])
             assert_true(len(matched) >= 1, f"Thiếu audit log {action} cho promotion {p_unused['id']}")
@@ -210,7 +210,7 @@ def run(runner: TestRunner, ctx: TestContext) -> None:
 
     def tc_064() -> None:
         tok = ctx.ensure_demo_tokens()["admin"]
-        logs = iter_all_audit_logs(ctx.client, tok)
+        logs = list(iter_all_audit_logs(ctx.client, tok))
 
         settings_logs = find_audit_logs(logs, action="settings.update")
         assert_true(len(settings_logs) >= 1, "Thiếu audit log settings.update")
@@ -260,7 +260,7 @@ def run(runner: TestRunner, ctx: TestContext) -> None:
             ctx.client.request("GET", "/api/settings", token=tok).json_body,
             "GET /api/settings",
         )
-        assert_no_secret_leak_json(iter_all_audit_logs(ctx.client, tok), "GET /api/audit-logs")
+        assert_no_secret_leak_json(list(iter_all_audit_logs(ctx.client, tok)), "GET /api/audit-logs")
 
     def tc_066() -> None:
         admin_tok = ctx.ensure_demo_tokens()["admin"]
