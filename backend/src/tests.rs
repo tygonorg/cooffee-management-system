@@ -2831,3 +2831,604 @@ async fn phase4_promotions_voucher_happy_hour_combo_and_totals_work() {
     assert_eq!(del_res["deactivated"], true);
     assert_eq!(del_res["deleted"], false);
 }
+
+async fn send_text(
+    app: &axum::Router,
+    method: Method,
+    uri: &str,
+    token: Option<&str>,
+) -> (StatusCode, axum::http::HeaderMap, String) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(t) = token {
+        builder = builder.header("authorization", format!("Bearer {}", t));
+    }
+    let resp = app
+        .clone()
+        .oneshot(builder.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, headers, String::from_utf8_lossy(&bytes).to_string())
+}
+
+#[tokio::test]
+async fn phase5_fund_accounts_autosync_and_no_seed_safety_work() {
+    let (app, db) = setup_app().await;
+    let admin_token = login_with_password(&app, "admin", "admin123").await;
+    let manager_token = login_with_password(&app, "manager", "manager123").await;
+    let cashier_token = login_with_password(&app, "cashier", "cashier123").await;
+    let barista_token = login_with_password(&app, "barista", "barista123").await;
+
+    // RBAC: cashier/barista strictly forbidden on finance endpoints
+    for tok in [&cashier_token, &barista_token] {
+        let (st, _) = send_json(&app, Method::GET, "/api/finance/fund-accounts", Some(tok), None).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        let (st, _) = send_json(&app, Method::GET, "/api/finance/pnl", Some(tok), None).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        let (st, _) = send_json(&app, Method::GET, "/api/reports/menu-engineering", Some(tok), None).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        let (st, _, _) = send_text(&app, Method::GET, "/api/reports/export.csv?report=pnl", Some(tok)).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+    }
+
+    // Seed check: 4 fund accounts & 8 expense categories
+    let (st, funds) = send_json(&app, Method::GET, "/api/finance/fund-accounts", Some(&manager_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let funds_arr = funds.as_array().unwrap();
+    assert_eq!(funds_arr.len(), 4);
+    let by_code = |arr: &[Value], code: &str| arr.iter().find(|f| f["code"] == code).unwrap().clone();
+    let drawer = by_code(funds_arr, "CASH_DRAWER");
+    let main_cash = by_code(funds_arr, "MAIN_CASH");
+    let bank = by_code(funds_arr, "BANK_ACCOUNT");
+    let ewallet = by_code(funds_arr, "EWALLET_DELIVERY");
+
+    let init_drawer = drawer["current_balance"].as_i64().unwrap();
+    let init_main = main_cash["current_balance"].as_i64().unwrap();
+    let init_bank = bank["current_balance"].as_i64().unwrap();
+    let init_ewallet = ewallet["current_balance"].as_i64().unwrap();
+
+    // Transfer validation: same account -> 400, overdraft -> 400
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/finance/fund-accounts/transfer",
+        Some(&admin_token),
+        Some(json!({
+            "from_account_id": drawer["id"],
+            "to_account_id": drawer["id"],
+            "amount": 100000,
+            "note": "Trùng quỹ"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/finance/fund-accounts/transfer",
+        Some(&admin_token),
+        Some(json!({
+            "from_account_id": drawer["id"],
+            "to_account_id": main_cash["id"],
+            "amount": init_drawer + 1_000_000,
+            "note": "Vượt số dư"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Valid transfer: MAIN_CASH -> BANK_ACCOUNT 1,000,000
+    let (st, tr) = send_json(
+        &app,
+        Method::POST,
+        "/api/finance/fund-accounts/transfer",
+        Some(&admin_token),
+        Some(json!({
+            "from_account_id": main_cash["id"],
+            "to_account_id": bank["id"],
+            "amount": 1_000_000,
+            "note": "Nộp tiền mặt vào ngân hàng"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(tr["transfer_out"]["tx_type"], "transfer_out");
+    assert_eq!(tr["transfer_in"]["tx_type"], "transfer_in");
+
+    // Manual inflow & outflow
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/finance/transactions/manual",
+        Some(&admin_token),
+        Some(json!({
+            "fund_account_id": main_cash["id"],
+            "tx_type": "manual_in",
+            "amount": 500_000,
+            "note": "Bổ sung vốn tiền lẻ"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+
+    // POS auto-sync: bank_transfer + card -> BANK_ACCOUNT & EWALLET_DELIVERY
+    let (_, products) = send_json(&app, Method::GET, "/api/products", Some(&admin_token), None).await;
+    let cf02_id = products.as_array().unwrap().iter().find(|p| p["sku"] == "CF02").unwrap()["id"].as_str().unwrap().to_string();
+
+    let (st, order_bank) = send_json(
+        &app,
+        Method::POST,
+        "/api/orders",
+        Some(&cashier_token),
+        Some(json!({
+            "channel": "take_away",
+            "items": [{ "product_id": cf02_id, "quantity": 2 }],
+            "payments": [
+                { "method": "bank_transfer", "amount": 40000 },
+                { "method": "card", "amount": 30000 }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let order_bank_id = order_bank["id"].as_str().unwrap().to_string();
+
+    // Open shift, do cash_drop 200k, close shift with cash_dropped_to_safe 300k
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/shifts/open",
+        Some(&cashier_token),
+        Some(json!({ "opening_float": 500000, "opening_note": "Mở ca test P5" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/shifts/current/movements",
+        Some(&cashier_token),
+        Some(json!({
+            "movement_type": "cash_drop",
+            "amount": 200000,
+            "reason": "Nộp giữa ca P5"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/shifts/current/close",
+        Some(&cashier_token),
+        Some(json!({
+            "actual_cash": 300000,
+            "cash_dropped_to_safe": 150000,
+            "next_shift_float": 150000
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Supplier payment auto-sync from BANK_ACCOUNT
+    let (_, sups) = send_json(&app, Method::GET, "/api/suppliers", Some(&admin_token), None).await;
+    let sup_id = sups.as_array().unwrap()[0]["id"].as_str().unwrap().to_string();
+    let (_, ings) = send_json(&app, Method::GET, "/api/ingredients", Some(&admin_token), None).await;
+    let ing_id = ings.as_array().unwrap()[0]["id"].as_str().unwrap().to_string();
+    let (st, po) = send_json(
+        &app,
+        Method::POST,
+        "/api/purchase-orders",
+        Some(&admin_token),
+        Some(json!({
+            "supplier_id": sup_id,
+            "items": [{ "ingredient_id": ing_id, "quantity_in_purchase_unit": 2.0, "unit_price": 100000 }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let po_id = po["id"].as_str().unwrap().to_string();
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/purchase-orders/{}/receive", po_id),
+        Some(&admin_token),
+        Some(json!({
+            "initial_payment": {
+                "amount": 50000,
+                "payment_method": "bank_transfer",
+                "fund_source": "bank_account"
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/purchase-orders/{}/payments", po_id),
+        Some(&admin_token),
+        Some(json!({
+            "amount": 75000,
+            "payment_method": "bank_transfer",
+            "fund_source": "bank_account"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Refund the bank+card order -> auto-sync outflows
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/orders/{}/refund", order_bank_id),
+        Some(&manager_token),
+        Some(json!({ "reason": "Khách đổi ý test P5" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Verify all 4 balances reconciled down to exact VND!
+    let (_, funds_after) = send_json(&app, Method::GET, "/api/finance/fund-accounts", Some(&admin_token), None).await;
+    let fa = funds_after.as_array().unwrap();
+    assert_eq!(by_code(fa, "CASH_DRAWER")["current_balance"].as_i64().unwrap(), init_drawer - 200_000 - 150_000);
+    assert_eq!(by_code(fa, "MAIN_CASH")["current_balance"].as_i64().unwrap(), init_main - 1_000_000 + 500_000 + 200_000 + 150_000);
+    assert_eq!(by_code(fa, "BANK_ACCOUNT")["current_balance"].as_i64().unwrap(), init_bank + 1_000_000 + 40_000 - 40_000 - 50_000 - 75_000);
+    assert_eq!(by_code(fa, "EWALLET_DELIVERY")["current_balance"].as_i64().unwrap(), init_ewallet + 30_000 - 30_000);
+
+    // Vietnamese unicode search on financial_transactions
+    let (st, tx_search) = send_json(&app, Method::GET, "/api/finance/transactions?search=giữa%20ca", Some(&admin_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(tx_search["total"].as_i64().unwrap() >= 2);
+
+    // Critical safety: delete all fund_accounts (simulate SEED_DEMO_DATA=false) and verify POS bank payment still returns 201!
+    if let DbPool::Sqlite(pool) = &db {
+        sqlx::query("DELETE FROM financial_transactions").execute(pool).await.unwrap();
+        sqlx::query("DELETE FROM fund_accounts").execute(pool).await.unwrap();
+    }
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/orders",
+        Some(&cashier_token),
+        Some(json!({
+            "channel": "take_away",
+            "items": [{ "product_id": cf02_id, "quantity": 1 }],
+            "payments": [{ "method": "bank_transfer", "amount": 35000 }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn phase5_expenses_amortization_pnl_breakeven_and_reports_csv_work() {
+    let (app, _db) = setup_app().await;
+    let admin_token = login_with_password(&app, "admin", "admin123").await;
+    let manager_token = login_with_password(&app, "manager", "manager123").await;
+    let cashier_token = login_with_password(&app, "cashier", "cashier123").await;
+
+    let (_, cats) = send_json(&app, Method::GET, "/api/finance/expense-categories", Some(&admin_token), None).await;
+    let cats_arr = cats.as_array().unwrap();
+    assert_eq!(cats_arr.len(), 8);
+    let rent_cat_id = cats_arr.iter().find(|c| c["code"] == "RENT").unwrap()["id"].as_str().unwrap().to_string();
+    let utils_cat_id = cats_arr.iter().find(|c| c["code"] == "UTILITIES").unwrap()["id"].as_str().unwrap().to_string();
+
+    let (_, funds) = send_json(&app, Method::GET, "/api/finance/fund-accounts", Some(&admin_token), None).await;
+    let bank = funds.as_array().unwrap().iter().find(|f| f["code"] == "BANK_ACCOUNT").unwrap();
+    let bank_id = bank["id"].as_str().unwrap().to_string();
+    let init_bank = bank["current_balance"].as_i64().unwrap();
+
+    // Create custom expense category
+    let (st, new_cat) = send_json(
+        &app,
+        Method::POST,
+        "/api/finance/expense-categories",
+        Some(&admin_token),
+        Some(json!({ "code": "MUSIC", "name": "Bản quyền nhạc", "cost_type": "fixed", "sort_order": 9 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(new_cat["code"], "MUSIC");
+
+    // Prepaid 3-month rent expense (90M VND, amortize_months = 3) starting 2026-12-01 -> deducts BANK_ACCOUNT
+    let (st, rent_exp) = send_json(
+        &app,
+        Method::POST,
+        "/api/finance/expenses",
+        Some(&admin_token),
+        Some(json!({
+            "category_id": rent_cat_id,
+            "fund_account_id": bank_id,
+            "title": "Thuê mặt bằng quý 4/2026 - Q1/2027",
+            "amount": 90_000_000,
+            "expense_date": "2026-12-01",
+            "is_recurring": true,
+            "recurrence_day": 1,
+            "amortize_months": 3
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let rent_exp_id = rent_exp["id"].as_str().unwrap().to_string();
+    assert!(rent_exp["expense_code"].as_str().unwrap().starts_with("CP-"));
+
+    // Check bank balance decreased by 90M
+    let (_, funds_mid) = send_json(&app, Method::GET, "/api/finance/fund-accounts", Some(&admin_token), None).await;
+    let cur_bank = funds_mid.as_array().unwrap().iter().find(|f| f["code"] == "BANK_ACCOUNT").unwrap()["current_balance"].as_i64().unwrap();
+    assert_eq!(cur_bank, init_bank - 90_000_000);
+
+    // Check amortization across Dec 2026, Jan 2027, Feb 2027, and full 3 months
+    let (st, pnl_dec) = send_json(&app, Method::GET, "/api/finance/pnl?from=2026-12-01&to=2026-12-31", Some(&manager_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(pnl_dec["fixed_expenses"], 30_000_000);
+    let (st, pnl_jan) = send_json(&app, Method::GET, "/api/finance/pnl?from=2027-01-01&to=2027-01-31", Some(&manager_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(pnl_jan["fixed_expenses"], 30_000_000);
+    let (st, pnl_3m) = send_json(&app, Method::GET, "/api/finance/pnl?from=2026-12-01&to=2027-02-28", Some(&manager_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(pnl_3m["fixed_expenses"], 90_000_000);
+
+    // Delete rent expense -> bank balance refunded!
+    let (st, _) = send_json(&app, Method::DELETE, &format!("/api/finance/expenses/{}", rent_exp_id), Some(&admin_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, funds_restored) = send_json(&app, Method::GET, "/api/finance/fund-accounts", Some(&admin_token), None).await;
+    let restored_bank = funds_restored.as_array().unwrap().iter().find(|f| f["code"] == "BANK_ACCOUNT").unwrap()["current_balance"].as_i64().unwrap();
+    assert_eq!(restored_bank, init_bank);
+
+    // Record realistic today fixed + variable expenses and sell drinks + waste to check P&L + break-even
+    let today_str = crate::db::time::local_today("Asia/Ho_Chi_Minh").format("%Y-%m-%d").to_string();
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/finance/expenses",
+        Some(&admin_token),
+        Some(json!({
+            "category_id": rent_cat_id,
+            "title": "Mặt bằng ngày test",
+            "amount": 100_000,
+            "expense_date": today_str,
+            "amortize_months": 1
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/finance/expenses",
+        Some(&admin_token),
+        Some(json!({
+            "category_id": utils_cat_id,
+            "title": "Điện nước ngày test",
+            "amount": 20_000,
+            "expense_date": today_str,
+            "amortize_months": 1
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+
+    let (_, products) = send_json(&app, Method::GET, "/api/products", Some(&admin_token), None).await;
+    let prod_arr = products.as_array().unwrap();
+    let cf02_id = prod_arr.iter().find(|p| p["sku"] == "CF02").unwrap()["id"].as_str().unwrap().to_string();
+    let tr01_id = prod_arr.iter().find(|p| p["sku"] == "TR01").unwrap()["id"].as_str().unwrap().to_string();
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/orders",
+        Some(&cashier_token),
+        Some(json!({
+            "channel": "dine_in",
+            "items": [
+                { "product_id": cf02_id, "quantity": 5 },
+                { "product_id": tr01_id, "quantity": 1 }
+            ],
+            "discount_type": "fixed",
+            "discount_value": 10_000,
+            "payments": [{ "method": "cash", "amount": 210000 }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+
+    let (st, pnl_today) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/finance/pnl?from={}&to={}", today_str, today_str),
+        Some(&manager_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let gross_sales = pnl_today["gross_sales"].as_i64().unwrap();
+    let net_rev = pnl_today["net_revenue"].as_i64().unwrap();
+    let total_cogs = pnl_today["total_cogs"].as_i64().unwrap();
+    let total_opex = pnl_today["total_opex"].as_i64().unwrap();
+    assert_eq!(gross_sales, 220_000);
+    assert_eq!(net_rev, 210_000);
+    assert_eq!(total_opex, 120_000);
+    assert_eq!(pnl_today["gross_profit"].as_i64().unwrap(), net_rev - total_cogs);
+    assert_eq!(pnl_today["net_profit"].as_i64().unwrap(), net_rev - total_cogs - total_opex);
+    assert!(pnl_today["break_even_revenue"].as_i64().unwrap() > 0);
+    assert_eq!(pnl_today["daily_series"].as_array().unwrap().len(), 1);
+
+    // Reports: Menu Engineering, Hourly Sales, Staff Performance
+    let (st, me) = send_json(&app, Method::GET, &format!("/api/reports/menu-engineering?from={}&to={}", today_str, today_str), Some(&manager_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(me["items"].as_array().unwrap().len(), 2);
+
+    let (st, hs) = send_json(&app, Method::GET, &format!("/api/reports/hourly-sales?from={}&to={}", today_str, today_str), Some(&manager_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(hs["hours"].as_array().unwrap().len(), 24);
+    assert_eq!(hs["total_orders"], 1);
+
+    let (st, sp) = send_json(&app, Method::GET, &format!("/api/reports/staff-performance?from={}&to={}", today_str, today_str), Some(&manager_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(!sp["items"].as_array().unwrap().is_empty());
+
+    // CSV exports: verify UTF-8 BOM + header for all 6 report types
+    for rep in ["pnl", "orders", "cash_ledger", "menu_engineering", "payables", "payroll"] {
+        let (st, headers, body) = send_text(
+            &app,
+            Method::GET,
+            &format!("/api/reports/export.csv?report={}&from={}&to={}", rep, today_str, today_str),
+            Some(&manager_token),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "export failed for {}", rep);
+        assert!(headers.get("content-type").unwrap().to_str().unwrap().contains("text/csv"));
+        assert!(body.starts_with('\u{FEFF}'), "missing UTF-8 BOM for {}", rep);
+    }
+
+    // CSV formula injection check
+    assert_eq!(crate::models::reports::csv_escape("=SUM(A1:A2)"), "'=SUM(A1:A2)");
+    assert_eq!(crate::models::reports::csv_escape("-50000"), "-50000");
+    assert_eq!(crate::models::reports::csv_escape("Cà phê, sữa đá"), "\"Cà phê, sữa đá\"");
+}
+
+#[tokio::test]
+async fn phase5_hr_profiles_schedules_pin_attendance_and_payroll_work() {
+    let (app, _db) = setup_app().await;
+    let admin_token = login_with_password(&app, "admin", "admin123").await;
+    let manager_token = login_with_password(&app, "manager", "manager123").await;
+    let cashier_token = login_with_password(&app, "cashier", "cashier123").await;
+    let barista_token = login_with_password(&app, "barista", "barista123").await;
+
+    // Seed check: 4 staff profiles
+    let (st, profiles) = send_json(&app, Method::GET, "/api/hr/staff-profiles", Some(&manager_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let arr = profiles.as_array().unwrap();
+    assert_eq!(arr.len(), 4);
+    let cashier_uid = arr.iter().find(|p| p["username"] == "cashier").unwrap()["user_id"].as_str().unwrap().to_string();
+
+    // RBAC: cashier cannot update staff profiles or view payroll summary
+    let (st, _) = send_json(&app, Method::GET, "/api/hr/payroll-summary", Some(&cashier_token), None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/hr/staff-profiles/{}", cashier_uid),
+        Some(&cashier_token),
+        Some(json!({ "employment_type": "part_time", "hourly_rate": 40000 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Manager updates cashier profile
+    let (st, updated_p) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/hr/staff-profiles/{}", cashier_uid),
+        Some(&manager_token),
+        Some(json!({
+            "employment_type": "part_time",
+            "hourly_rate": 35000,
+            "monthly_allowance": 300000,
+            "standard_hours_per_month": 160
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(updated_p["hourly_rate"], 35000);
+
+    // Schedules: create, list (all roles can view), delete
+    let today_str = crate::db::time::local_today("Asia/Ho_Chi_Minh").format("%Y-%m-%d").to_string();
+    let (st, sched) = send_json(
+        &app,
+        Method::POST,
+        "/api/hr/schedules",
+        Some(&manager_token),
+        Some(json!({
+            "user_id": cashier_uid,
+            "work_date": today_str,
+            "shift_name": "morning",
+            "start_time": "07:00",
+            "end_time": "12:00",
+            "note": "Ca sáng cuối tuần"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let sched_id = sched["id"].as_str().unwrap().to_string();
+
+    let (st, sched_list) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/hr/schedules?from={}&to={}", today_str, today_str),
+        Some(&barista_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(sched_list.as_array().unwrap().len(), 1);
+
+    let (st, _) = send_json(&app, Method::DELETE, &format!("/api/hr/schedules/{}", sched_id), Some(&manager_token), None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+
+    // Wrong PIN returns 400 (NOT 401 so cashier isn't logged out!)
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/hr/attendance/clock-in",
+        Some(&cashier_token),
+        Some(json!({ "pin": "999999" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Valid PIN clock-in (demo barista PIN = 4444) from cashier terminal
+    let (st, ci) = send_json(
+        &app,
+        Method::POST,
+        "/api/hr/attendance/clock-in",
+        Some(&cashier_token),
+        Some(json!({ "pin": "4444", "note": "Chấm công bằng PIN tại quầy" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(ci["clock_in_method"], "pin");
+
+    // Duplicate clock-in -> 409 Conflict
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/hr/attendance/clock-in",
+        Some(&barista_token),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    // Verify plaintext PIN is NOT stored anywhere in audit_logs
+    let (_, audits) = send_json(&app, Method::GET, "/api/audit-logs?page_size=50", Some(&admin_token), None).await;
+    let audit_str = audits.to_string();
+    assert!(!audit_str.contains("\"4444\""), "plaintext PIN leaked into audit logs!");
+
+    // Clock-out via web session for barista
+    let (st, co) = send_json(
+        &app,
+        Method::POST,
+        "/api/hr/attendance/clock-out",
+        Some(&barista_token),
+        Some(json!({ "note": "Hết ca" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(co["clock_out_at"].is_string());
+
+    // Payroll summary accessible to manager
+    let (st, payroll) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/hr/payroll-summary?from={}&to={}", today_str, today_str),
+        Some(&manager_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(payroll["items"].as_array().unwrap().len(), 4);
+}

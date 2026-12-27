@@ -14,10 +14,11 @@ import { ShiftsPage } from './pages/ShiftsPage';
 import { InventoryPage } from './pages/InventoryPage';
 import { SuppliersPage } from './pages/SuppliersPage';
 import { CustomersPage } from './pages/CustomersPage';
+import { FinancePage } from './pages/FinancePage';
+import { HrPage } from './pages/HrPage';
 import { UsersPage } from './pages/UsersPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { AuditLogsPage } from './pages/AuditLogsPage';
-import { RoadmapPage } from './pages/RoadmapPage';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -148,6 +149,28 @@ export function App() {
             />
 
             <Route
+              path="/finance"
+              element={
+                <ProtectedRoute allowedRoles={['admin', 'manager']}>
+                  <AdminLayout>
+                    <FinancePage />
+                  </AdminLayout>
+                </ProtectedRoute>
+              }
+            />
+
+            <Route
+              path="/hr"
+              element={
+                <ProtectedRoute allowedRoles={['admin', 'manager', 'cashier', 'barista']}>
+                  <AdminLayout>
+                    <HrPage />
+                  </AdminLayout>
+                </ProtectedRoute>
+              }
+            />
+
+            <Route
               path="/users"
               element={
                 <ProtectedRoute allowedRoles={['admin', 'manager']}>
@@ -175,17 +198,6 @@ export function App() {
                 <ProtectedRoute allowedRoles={['admin']}>
                   <AdminLayout>
                     <SettingsPage />
-                  </AdminLayout>
-                </ProtectedRoute>
-              }
-            />
-
-            <Route
-              path="/roadmap/:section"
-              element={
-                <ProtectedRoute>
-                  <AdminLayout>
-                    <RoadmapPage />
                   </AdminLayout>
                 </ProtectedRoute>
               }

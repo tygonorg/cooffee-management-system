@@ -72,6 +72,27 @@ import type {
   UpdateUserPayload,
   User,
   Zone,
+  AttendanceRow,
+  CostType,
+  EmploymentType,
+  ExpenseCategory,
+  ExpenseListResponse,
+  ExpenseRow,
+  ExportCsvReportType,
+  FinancialTransaction,
+  FinancialTransactionListResponse,
+  FundAccount,
+  FundTxCategory,
+  FundTxType,
+  HourlySalesResponse,
+  MenuEngineeringResponse,
+  PayrollSummaryResponse,
+  PnlStatementResponse,
+  SaveExpensePayload,
+  StaffPerformanceResponse,
+  StaffProfileView,
+  WorkScheduleRow,
+  WorkShiftName,
 } from '../types';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
@@ -800,4 +821,255 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  // Phase 5: Finance (Fund Accounts, Ledger, Expenses, P&L & Break-even)
+  listFundAccounts: () => request<FundAccount[]>('/finance/fund-accounts'),
+
+  transferFunds: (payload: {
+    from_account_id: string;
+    to_account_id: string;
+    amount: number;
+    note?: string;
+    tx_date?: string;
+  }) =>
+    request<{
+      transfer_out: FinancialTransaction;
+      transfer_in: FinancialTransaction;
+      from_account: FundAccount;
+      to_account: FundAccount;
+    }>('/finance/fund-accounts/transfer', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  createManualTransaction: (payload: {
+    fund_account_id: string;
+    tx_type: 'manual_in' | 'manual_out';
+    amount: number;
+    note: string;
+    tx_date?: string;
+  }) =>
+    request<FinancialTransaction>('/finance/transactions/manual', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  listFinancialTransactions: (params?: {
+    fund_account_id?: string;
+    tx_type?: FundTxType | '';
+    category?: FundTxCategory | '';
+    from?: string;
+    to?: string;
+    search?: string;
+    page?: number;
+    page_size?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.fund_account_id) qs.set('fund_account_id', params.fund_account_id);
+    if (params?.tx_type) qs.set('tx_type', params.tx_type);
+    if (params?.category) qs.set('category', params.category);
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    if (params?.search?.trim()) qs.set('search', params.search.trim());
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.page_size) qs.set('page_size', String(params.page_size));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<FinancialTransactionListResponse>(`/finance/transactions${suffix}`);
+  },
+
+  listExpenseCategories: () => request<ExpenseCategory[]>('/finance/expense-categories'),
+
+  createExpenseCategory: (payload: {
+    code: string;
+    name: string;
+    cost_type: CostType;
+    sort_order?: number;
+  }) =>
+    request<ExpenseCategory>('/finance/expense-categories', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  listExpenses: (params?: {
+    cost_type?: CostType | '';
+    category_id?: string;
+    from?: string;
+    to?: string;
+    search?: string;
+    page?: number;
+    page_size?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.cost_type) qs.set('cost_type', params.cost_type);
+    if (params?.category_id) qs.set('category_id', params.category_id);
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    if (params?.search?.trim()) qs.set('search', params.search.trim());
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.page_size) qs.set('page_size', String(params.page_size));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<ExpenseListResponse>(`/finance/expenses${suffix}`);
+  },
+
+  createExpense: (payload: SaveExpensePayload) =>
+    request<ExpenseRow>('/finance/expenses', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateExpense: (id: string, payload: Partial<SaveExpensePayload>) =>
+    request<ExpenseRow>(`/finance/expenses/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteExpense: (id: string) =>
+    request<ExpenseRow>(`/finance/expenses/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  getPnl: (params?: { from?: string; to?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<PnlStatementResponse>(`/finance/pnl${suffix}`);
+  },
+
+  // Phase 5: Reports & CSV Export
+  getMenuEngineering: (params?: { from?: string; to?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<MenuEngineeringResponse>(`/reports/menu-engineering${suffix}`);
+  },
+
+  getHourlySales: (params?: { from?: string; to?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<HourlySalesResponse>(`/reports/hourly-sales${suffix}`);
+  },
+
+  getStaffPerformance: (params?: { from?: string; to?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<StaffPerformanceResponse>(`/reports/staff-performance${suffix}`);
+  },
+
+  downloadReportCsv: async (
+    report: ExportCsvReportType,
+    from?: string,
+    to?: string,
+  ): Promise<void> => {
+    const qs = new URLSearchParams({ report });
+    if (from) qs.set('from', from);
+    if (to) qs.set('to', to);
+    const token = getStoredToken();
+    const res = await fetch(`${API_BASE}/reports/export.csv?${qs.toString()}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      let message = `Xuất CSV thất bại (${res.status})`;
+      try {
+        const body = (await res.json()) as { error?: string };
+        if (body.error) message = body.error;
+      } catch {
+        // ignore parse error
+      }
+      throw new ApiError(res.status, message);
+    }
+    const blob = await res.blob();
+    const cd = res.headers.get('Content-Disposition') || '';
+    const match = cd.match(/filename="([^"]+)"/);
+    const filename = match ? match[1] : `cafe-${report}.csv`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+
+  // Phase 5: HR, Schedules, Attendance & Payroll
+  listStaffProfiles: () => request<StaffProfileView[]>('/hr/staff-profiles'),
+
+  upsertStaffProfile: (
+    userId: string,
+    payload: {
+      employment_type: EmploymentType;
+      hourly_rate: number;
+      monthly_salary: number;
+      monthly_allowance: number;
+      standard_hours_per_month: number;
+      bank_info?: string;
+      notes?: string;
+    },
+  ) =>
+    request<StaffProfileView>(`/hr/staff-profiles/${encodeURIComponent(userId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  listSchedules: (params?: { from?: string; to?: string; user_id?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    if (params?.user_id) qs.set('user_id', params.user_id);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<WorkScheduleRow[]>(`/hr/schedules${suffix}`);
+  },
+
+  createSchedule: (payload: {
+    user_id: string;
+    work_date: string;
+    shift_name: WorkShiftName;
+    start_time: string;
+    end_time: string;
+    note?: string;
+  }) =>
+    request<WorkScheduleRow>('/hr/schedules', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteSchedule: (id: string) =>
+    request<void>(`/hr/schedules/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  clockIn: (payload: { pin?: string; note?: string }) =>
+    request<AttendanceRow>(
+      '/hr/attendance/clock-in',
+      { method: 'POST', body: JSON.stringify(payload) },
+      { skipAuthHandler: true },
+    ),
+
+  clockOut: (payload: { pin?: string; note?: string }) =>
+    request<AttendanceRow>(
+      '/hr/attendance/clock-out',
+      { method: 'POST', body: JSON.stringify(payload) },
+      { skipAuthHandler: true },
+    ),
+
+  listAttendance: (params?: { from?: string; to?: string; user_id?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    if (params?.user_id) qs.set('user_id', params.user_id);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<AttendanceRow[]>(`/hr/attendance${suffix}`);
+  },
+
+  getPayrollSummary: (params?: { from?: string; to?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<PayrollSummaryResponse>(`/hr/payroll-summary${suffix}`);
+  },
 };

@@ -5,7 +5,7 @@ use sqlx::{Postgres, QueryBuilder, Sqlite, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    db::{DbPool, crm, promotions, recipes, time},
+    db::{DbPool, crm, finance, promotions, recipes, time},
     error::{AppError, AppResult},
     models::{
         AddOrderItemsRequest, CancelOrderRequest, CashLedgerEntry, CreateOrderRequest,
@@ -13,8 +13,8 @@ use crate::{
         OrderItemRow, OrderListItem, OrderListResponse, OrderRow, PayOrderRequest, PaymentInput,
         PaymentRecord, RefundOrderRequest, SplitOrderRequest, SplitOrderResponse,
         UpdateOrderItemRequest, UpdateOrderRequest, compute_order_totals_with_crm,
-        compute_promotion_discount, parse_combo_items_json, validate_channel, validate_discount,
-        validate_order_status, validate_payment_method,
+        compute_promotion_discount, parse_combo_items_json, payment_method_to_fund_info,
+        validate_channel, validate_discount, validate_order_status, validate_payment_method,
     },
 };
 
@@ -382,6 +382,7 @@ impl DbPool {
                         &invoice_number,
                         &validated_payments,
                         actor_id,
+                        &settings.timezone,
                         now,
                     )
                     .await?;
@@ -446,6 +447,11 @@ impl DbPool {
                 }
                 if needs_crm_lock {
                     sqlx::query("SELECT pg_advisory_xact_lock(71005)")
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                if pay_now {
+                    sqlx::query("SELECT pg_advisory_xact_lock(71006)")
                         .execute(&mut *tx)
                         .await?;
                 }
@@ -539,6 +545,7 @@ impl DbPool {
                         &invoice_number,
                         &validated_payments,
                         actor_id,
+                        &settings.timezone,
                         now,
                     )
                     .await?;
@@ -1851,6 +1858,7 @@ impl DbPool {
                     &invoice_number,
                     &validated_payments,
                     actor_id,
+                    &settings.timezone,
                     now,
                 )
                 .await?;
@@ -1906,6 +1914,9 @@ impl DbPool {
                     .execute(&mut *tx)
                     .await?;
                 sqlx::query("SELECT pg_advisory_xact_lock(71005)")
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("SELECT pg_advisory_xact_lock(71006)")
                     .execute(&mut *tx)
                     .await?;
                 let order: (String, String, Option<String>, i64, String, i64, i32, String, Option<String>, Option<String>, i64) =
@@ -2067,6 +2078,7 @@ impl DbPool {
                     &invoice_number,
                     &validated_payments,
                     actor_id,
+                    &settings.timezone,
                     now,
                 )
                 .await?;
@@ -2284,6 +2296,31 @@ impl DbPool {
                         .await?;
                     }
                 }
+                let non_cash_payments_sqlite: Vec<(String, String, i64)> = sqlx::query_as(
+                    "SELECT id, method, amount FROM payments WHERE order_id = ? AND method != 'cash' ORDER BY paid_at ASC, id ASC",
+                )
+                .bind(order_id)
+                .fetch_all(&mut *tx)
+                .await?;
+                let tx_date = time::local_date_key(now, &settings.timezone);
+                for (pid, method, amount) in non_cash_payments_sqlite {
+                    if let Some((acc_code, _)) = payment_method_to_fund_info(&method) {
+                        finance::record_fund_flow_by_code_sqlite(
+                            &mut tx,
+                            acc_code,
+                            "outflow",
+                            "pos_refund",
+                            amount,
+                            Some("order_refund"),
+                            Some(&pid),
+                            &format!("Hoàn tiền ({}) {}: {}", method, invoice_number, reason),
+                            &tx_date,
+                            Some(actor_id),
+                            now,
+                        )
+                        .await?;
+                    }
+                }
                 if restore_inventory {
                     let _ = recipes::restore_inventory_for_order_sqlite(
                         &mut tx,
@@ -2329,6 +2366,9 @@ impl DbPool {
                         .await?;
                 }
                 sqlx::query("SELECT pg_advisory_xact_lock(71005)")
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("SELECT pg_advisory_xact_lock(71006)")
                     .execute(&mut *tx)
                     .await?;
                 let (invoice_number, status, customer_id, points_redeemed, points_earned, total_amount): (String, String, Option<String>, i64, i64, i64) = sqlx::query_as(
@@ -2393,6 +2433,31 @@ impl DbPool {
                         .bind(format!("Hoàn tiền mặt {}: {}", invoice_number, reason))
                         .bind(entry_ts)
                         .execute(&mut *tx)
+                        .await?;
+                    }
+                }
+                let non_cash_payments_pg: Vec<(String, String, i64)> = sqlx::query_as(
+                    "SELECT id, method, amount FROM payments WHERE order_id = $1 AND method != 'cash' ORDER BY paid_at ASC, id ASC",
+                )
+                .bind(order_id)
+                .fetch_all(&mut *tx)
+                .await?;
+                let tx_date = time::local_date_key(now, &settings.timezone);
+                for (pid, method, amount) in non_cash_payments_pg {
+                    if let Some((acc_code, _)) = payment_method_to_fund_info(&method) {
+                        finance::record_fund_flow_by_code_pg(
+                            &mut tx,
+                            acc_code,
+                            "outflow",
+                            "pos_refund",
+                            amount,
+                            Some("order_refund"),
+                            Some(&pid),
+                            &format!("Hoàn tiền ({}) {}: {}", method, invoice_number, reason),
+                            &tx_date,
+                            Some(actor_id),
+                            now,
+                        )
                         .await?;
                     }
                 }
@@ -2698,9 +2763,11 @@ async fn apply_payments_sqlite(
     invoice_number: &str,
     payments: &[ValidatedPayment],
     actor_id: &str,
+    tz: &str,
     now: DateTime<Utc>,
 ) -> AppResult<()> {
     let active_shift_id = active_shift_id_sqlite(tx).await?;
+    let tx_date = time::local_date_key(now, tz);
     let has_cash = payments.iter().any(|p| p.method == "cash");
     let (mut running_balance, mut last_ts) = if has_cash {
         ledger_head_sqlite(tx).await?
@@ -2757,6 +2824,21 @@ async fn apply_payments_sqlite(
             .bind(entry_ts)
             .execute(&mut **tx)
             .await?;
+        } else if let Some((acc_code, category)) = payment_method_to_fund_info(&p.method) {
+            finance::record_fund_flow_by_code_sqlite(
+                tx,
+                acc_code,
+                "inflow",
+                category,
+                p.amount,
+                Some("order_payment"),
+                Some(&payment_id),
+                &format!("Thu {} hóa đơn {}", p.method, invoice_number),
+                &tx_date,
+                Some(actor_id),
+                now,
+            )
+            .await?;
         }
     }
     Ok(())
@@ -2768,10 +2850,12 @@ async fn apply_payments_pg(
     invoice_number: &str,
     payments: &[ValidatedPayment],
     actor_id: &str,
+    tz: &str,
     now: DateTime<Utc>,
 ) -> AppResult<()> {
-    // Consistent lock order: 71001 (in create_order) -> 71002 (cash_ledger) -> 71003 (shifts)
+    // Strict lock order is already acquired by callers: 71001 < 71002 < 71003 < 71004 < 71005 < 71006.
     let has_cash = payments.iter().any(|p| p.method == "cash");
+    let tx_date = time::local_date_key(now, tz);
     if has_cash {
         sqlx::query("SELECT pg_advisory_xact_lock(71002)")
             .execute(&mut **tx)
@@ -2835,6 +2919,21 @@ async fn apply_payments_pg(
             .bind(format!("Thu tiền mặt hóa đơn {}", invoice_number))
             .bind(entry_ts)
             .execute(&mut **tx)
+            .await?;
+        } else if let Some((acc_code, category)) = payment_method_to_fund_info(&p.method) {
+            finance::record_fund_flow_by_code_pg(
+                tx,
+                acc_code,
+                "inflow",
+                category,
+                p.amount,
+                Some("order_payment"),
+                Some(&payment_id),
+                &format!("Thu {} hóa đơn {}", p.method, invoice_number),
+                &tx_date,
+                Some(actor_id),
+                now,
+            )
             .await?;
         }
     }

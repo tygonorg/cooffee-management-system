@@ -5,7 +5,7 @@ use sqlx::{Postgres, QueryBuilder, Sqlite, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    db::{DbPool, time},
+    db::{DbPool, finance, time},
     error::{AppError, AppResult},
     models::{
         CancelPurchaseOrderRequest, CreatePurchaseOrderRequest, CreateSupplierPaymentRequest,
@@ -13,9 +13,9 @@ use crate::{
         PayablesSummaryResponse, PurchaseOrderDetail, PurchaseOrderItemRow, PurchaseOrderListItem,
         PurchaseOrderListResponse, PurchaseOrderRow, ReceivePurchaseOrderRequest, Supplier,
         SupplierDetail, SupplierIngredientRow, SupplierPayableItem, SupplierPaymentRow,
-        UpdateSupplierIngredientsRequest, UpdateSupplierRequest, compute_wac, round_qty_3dp,
-        validate_fund_source, validate_payment_method, validate_po_payment_status,
-        validate_po_status,
+        UpdateSupplierIngredientsRequest, UpdateSupplierRequest, compute_wac,
+        fund_source_to_account_code, round_qty_3dp, validate_fund_source, validate_payment_method,
+        validate_po_payment_status, validate_po_status,
     },
 };
 
@@ -1283,28 +1283,48 @@ impl DbPool {
                     .unwrap_or(cur_notes);
 
                 let (paid_amount, payment_status) = if let Some((pay_amt, method, fund_source, ref_code, note)) = initial_pay {
+                    let pay_id = Uuid::new_v4().to_string();
+                    let note_final = if note.is_empty() {
+                        format!("Thanh toán ngay khi nhập {}", po_number)
+                    } else {
+                        note
+                    };
                     sqlx::query(
                         "INSERT INTO supplier_payments (
                             id, purchase_order_id, supplier_id, amount, payment_method,
                             fund_source, reference_code, note, paid_by, paid_at
                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     )
-                    .bind(Uuid::new_v4().to_string())
+                    .bind(&pay_id)
                     .bind(po_id)
                     .bind(&supplier_id)
                     .bind(pay_amt)
                     .bind(&method)
                     .bind(&fund_source)
                     .bind(&ref_code)
-                    .bind(if note.is_empty() {
-                        format!("Thanh toán ngay khi nhập {}", po_number)
-                    } else {
-                        note
-                    })
+                    .bind(&note_final)
                     .bind(actor_id)
                     .bind(now)
                     .execute(&mut *tx)
                     .await?;
+
+                    if let Some(acc_code) = fund_source_to_account_code(&fund_source) {
+                        let tx_date = time::local_date_key(now, default_timezone);
+                        finance::record_fund_flow_by_code_sqlite(
+                            &mut tx,
+                            acc_code,
+                            "outflow",
+                            "supplier_payment",
+                            pay_amt,
+                            Some("supplier_payment"),
+                            Some(&pay_id),
+                            &note_final,
+                            &tx_date,
+                            Some(actor_id),
+                            now,
+                        )
+                        .await?;
+                    }
 
                     let ps = if pay_amt >= total_amount { "paid" } else { "partial" };
                     (pay_amt, ps)
@@ -1338,6 +1358,11 @@ impl DbPool {
                 sqlx::query("SELECT pg_advisory_xact_lock(71004)")
                     .execute(&mut *tx)
                     .await?;
+                if initial_pay.is_some() {
+                    sqlx::query("SELECT pg_advisory_xact_lock(71006)")
+                        .execute(&mut *tx)
+                        .await?;
+                }
 
                 let po: (String, String, String, i64, Option<String>, String, i32) = sqlx::query_as(
                     "SELECT po.po_number, po.supplier_id, po.status, po.total_amount, po.due_date, po.notes, s.payment_term_days
@@ -1455,28 +1480,48 @@ impl DbPool {
                     .unwrap_or(cur_notes);
 
                 let (paid_amount, payment_status) = if let Some((pay_amt, method, fund_source, ref_code, note)) = initial_pay {
+                    let pay_id = Uuid::new_v4().to_string();
+                    let note_final = if note.is_empty() {
+                        format!("Thanh toán ngay khi nhập {}", po_number)
+                    } else {
+                        note
+                    };
                     sqlx::query(
                         "INSERT INTO supplier_payments (
                             id, purchase_order_id, supplier_id, amount, payment_method,
                             fund_source, reference_code, note, paid_by, paid_at
                         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
                     )
-                    .bind(Uuid::new_v4().to_string())
+                    .bind(&pay_id)
                     .bind(po_id)
                     .bind(&supplier_id)
                     .bind(pay_amt)
                     .bind(&method)
                     .bind(&fund_source)
                     .bind(&ref_code)
-                    .bind(if note.is_empty() {
-                        format!("Thanh toán ngay khi nhập {}", po_number)
-                    } else {
-                        note
-                    })
+                    .bind(&note_final)
                     .bind(actor_id)
                     .bind(now)
                     .execute(&mut *tx)
                     .await?;
+
+                    if let Some(acc_code) = fund_source_to_account_code(&fund_source) {
+                        let tx_date = time::local_date_key(now, default_timezone);
+                        finance::record_fund_flow_by_code_pg(
+                            &mut tx,
+                            acc_code,
+                            "outflow",
+                            "supplier_payment",
+                            pay_amt,
+                            Some("supplier_payment"),
+                            Some(&pay_id),
+                            &note_final,
+                            &tx_date,
+                            Some(actor_id),
+                            now,
+                        )
+                        .await?;
+                    }
 
                     let ps = if pay_amt >= total_amount { "paid" } else { "partial" };
                     (pay_amt, ps)
@@ -1608,9 +1653,9 @@ impl DbPool {
         match self {
             Self::Sqlite(pool) => {
                 let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-                let (supplier_id, status, total_amount, paid_amount): (String, String, i64, i64) =
+                let (po_number, supplier_id, status, total_amount, paid_amount): (String, String, String, i64, i64) =
                     sqlx::query_as(
-                        "SELECT supplier_id, status, total_amount, paid_amount FROM purchase_orders WHERE id = ?",
+                        "SELECT po_number, supplier_id, status, total_amount, paid_amount FROM purchase_orders WHERE id = ?",
                     )
                     .bind(po_id)
                     .fetch_optional(&mut *tx)
@@ -1637,6 +1682,12 @@ impl DbPool {
                 } else {
                     "partial"
                 };
+                let pay_id = Uuid::new_v4().to_string();
+                let note_final = if req.note.trim().is_empty() {
+                    format!("Thanh toán công nợ {}", po_number)
+                } else {
+                    req.note.trim().to_string()
+                };
 
                 sqlx::query(
                     "INSERT INTO supplier_payments (
@@ -1644,7 +1695,7 @@ impl DbPool {
                         fund_source, reference_code, note, paid_by, paid_at
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 )
-                .bind(Uuid::new_v4().to_string())
+                .bind(&pay_id)
                 .bind(po_id)
                 .bind(&supplier_id)
                 .bind(req.amount)
@@ -1667,6 +1718,24 @@ impl DbPool {
                 .execute(&mut *tx)
                 .await?;
 
+                if let Some(acc_code) = fund_source_to_account_code(&fund_source) {
+                    let tx_date = time::local_date_key(now, default_timezone);
+                    finance::record_fund_flow_by_code_sqlite(
+                        &mut tx,
+                        acc_code,
+                        "outflow",
+                        "supplier_payment",
+                        req.amount,
+                        Some("supplier_payment"),
+                        Some(&pay_id),
+                        &note_final,
+                        &tx_date,
+                        Some(actor_id),
+                        now,
+                    )
+                    .await?;
+                }
+
                 tx.commit().await?;
             }
             Self::Postgres(pool) => {
@@ -1674,9 +1743,12 @@ impl DbPool {
                 sqlx::query("SELECT pg_advisory_xact_lock(71004)")
                     .execute(&mut *tx)
                     .await?;
-                let (supplier_id, status, total_amount, paid_amount): (String, String, i64, i64) =
+                sqlx::query("SELECT pg_advisory_xact_lock(71006)")
+                    .execute(&mut *tx)
+                    .await?;
+                let (po_number, supplier_id, status, total_amount, paid_amount): (String, String, String, i64, i64) =
                     sqlx::query_as(
-                        "SELECT supplier_id, status, total_amount, paid_amount FROM purchase_orders WHERE id = $1 FOR UPDATE",
+                        "SELECT po_number, supplier_id, status, total_amount, paid_amount FROM purchase_orders WHERE id = $1 FOR UPDATE",
                     )
                     .bind(po_id)
                     .fetch_optional(&mut *tx)
@@ -1703,6 +1775,12 @@ impl DbPool {
                 } else {
                     "partial"
                 };
+                let pay_id = Uuid::new_v4().to_string();
+                let note_final = if req.note.trim().is_empty() {
+                    format!("Thanh toán công nợ {}", po_number)
+                } else {
+                    req.note.trim().to_string()
+                };
 
                 sqlx::query(
                     "INSERT INTO supplier_payments (
@@ -1710,7 +1788,7 @@ impl DbPool {
                         fund_source, reference_code, note, paid_by, paid_at
                     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
                 )
-                .bind(Uuid::new_v4().to_string())
+                .bind(&pay_id)
                 .bind(po_id)
                 .bind(&supplier_id)
                 .bind(req.amount)
@@ -1732,6 +1810,24 @@ impl DbPool {
                 .bind(po_id)
                 .execute(&mut *tx)
                 .await?;
+
+                if let Some(acc_code) = fund_source_to_account_code(&fund_source) {
+                    let tx_date = time::local_date_key(now, default_timezone);
+                    finance::record_fund_flow_by_code_pg(
+                        &mut tx,
+                        acc_code,
+                        "outflow",
+                        "supplier_payment",
+                        req.amount,
+                        Some("supplier_payment"),
+                        Some(&pay_id),
+                        &note_final,
+                        &tx_date,
+                        Some(actor_id),
+                        now,
+                    )
+                    .await?;
+                }
 
                 tx.commit().await?;
             }

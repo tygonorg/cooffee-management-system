@@ -1181,3 +1181,325 @@ export interface DeletePromotionResponse {
   deactivated: boolean;
   promotion: Promotion | null;
 }
+
+// ---------------------------------------------------------------------
+// Phase 5: Finance (Fund Accounts, Ledger, Expenses, P&L & Break-even)
+// ---------------------------------------------------------------------
+export type FundAccountType = 'cash_drawer' | 'main_cash' | 'bank_account' | 'ewallet';
+export type FundTxType = 'inflow' | 'outflow' | 'transfer_in' | 'transfer_out';
+export type FundTxCategory =
+  | 'pos_bank_sale'
+  | 'pos_card_sale'
+  | 'pos_ewallet_sale'
+  | 'pos_refund'
+  | 'shift_cash_drop'
+  | 'supplier_payment'
+  | 'operating_expense'
+  | 'manual_in'
+  | 'manual_out'
+  | 'fund_transfer';
+export type CostType = 'fixed' | 'variable';
+
+export interface FundAccount {
+  id: string;
+  code: string;
+  name: string;
+  account_type: FundAccountType;
+  opening_balance: number;
+  current_balance: number;
+  is_active: boolean;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FinancialTransaction {
+  id: string;
+  fund_account_id: string;
+  fund_account_code: string;
+  fund_account_name: string;
+  tx_type: FundTxType;
+  category: FundTxCategory;
+  amount: number;
+  balance_after: number;
+  reference_type: string | null;
+  reference_id: string | null;
+  note: string;
+  tx_date: string;
+  created_by: string | null;
+  created_by_name: string | null;
+  created_at: string;
+}
+
+export interface FinancialTransactionListResponse {
+  items: FinancialTransaction[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_inflow: number;
+  total_outflow: number;
+}
+
+export interface ExpenseCategory {
+  id: string;
+  code: string;
+  name: string;
+  cost_type: CostType;
+  is_active: boolean;
+  sort_order: number;
+  created_at: string;
+}
+
+export interface ExpenseRow {
+  id: string;
+  expense_code: string;
+  category_id: string;
+  category_code: string;
+  category_name: string;
+  fund_account_id: string | null;
+  fund_account_name: string | null;
+  title: string;
+  amount: number;
+  cost_type: CostType;
+  expense_date: string;
+  is_recurring: boolean;
+  recurrence_day: number | null;
+  amortize_months: number;
+  note: string;
+  created_by: string | null;
+  created_by_name: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ExpenseListResponse {
+  items: ExpenseRow[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_amount: number;
+  fixed_total: number;
+  variable_total: number;
+}
+
+export interface SaveExpensePayload {
+  category_id: string;
+  fund_account_id?: string | null;
+  clear_fund_account?: boolean;
+  title: string;
+  amount: number;
+  cost_type?: CostType;
+  expense_date: string;
+  is_recurring?: boolean;
+  recurrence_day?: number | null;
+  clear_recurrence_day?: boolean;
+  amortize_months?: number;
+  note?: string;
+}
+
+export interface PnlExpenseBreakdownItem {
+  category_id: string;
+  category_code: string;
+  category_name: string;
+  cost_type: CostType;
+  amount: number;
+  expense_count: number;
+}
+
+export interface PnlDailyPoint {
+  date: string;
+  net_revenue: number;
+  total_cogs: number;
+  opex: number;
+  net_profit: number;
+}
+
+export interface PnlStatementResponse {
+  from: string;
+  to: string;
+  days_count: number;
+  paid_orders_count: number;
+  refunded_orders_count: number;
+  gross_sales: number;
+  manual_discounts: number;
+  promotion_discounts: number;
+  points_discounts: number;
+  total_discounts: number;
+  refunded_amount: number;
+  vat_collected: number;
+  net_revenue: number;
+  cogs_from_sales: number;
+  inventory_waste_cost: number;
+  total_cogs: number;
+  gross_profit: number;
+  gross_margin_percent: number;
+  fixed_expenses: number;
+  variable_expenses: number;
+  total_opex: number;
+  expense_breakdown: PnlExpenseBreakdownItem[];
+  net_profit: number;
+  net_margin_percent: number;
+  estimated_payroll: number;
+  contribution_margin: number;
+  contribution_margin_ratio: number;
+  break_even_revenue: number;
+  daily_break_even_revenue: number;
+  daily_series: PnlDailyPoint[];
+}
+
+// ---------------------------------------------------------------------
+// Phase 5: Advanced Reports & CSV Export
+// ---------------------------------------------------------------------
+export type MenuQuadrant = 'star' | 'plowhorse' | 'puzzle' | 'dog';
+export type ExportCsvReportType =
+  | 'pnl'
+  | 'orders'
+  | 'cash_ledger'
+  | 'menu_engineering'
+  | 'payables'
+  | 'payroll';
+
+export interface MenuEngineeringItem {
+  product_id: string | null;
+  product_name: string;
+  category_name: string;
+  quantity_sold: number;
+  revenue: number;
+  total_cogs: number;
+  gross_profit: number;
+  avg_unit_price: number;
+  avg_unit_cost: number;
+  unit_margin: number;
+  margin_percent: number;
+  quadrant: MenuQuadrant;
+}
+
+export interface MenuEngineeringResponse {
+  from: string;
+  to: string;
+  total_quantity_sold: number;
+  total_revenue: number;
+  total_gross_profit: number;
+  avg_quantity_threshold: number;
+  avg_unit_margin_threshold: number;
+  stars_count: number;
+  plowhorses_count: number;
+  puzzles_count: number;
+  dogs_count: number;
+  items: MenuEngineeringItem[];
+}
+
+export interface HourlySalesPoint {
+  hour: number;
+  label: string;
+  order_count: number;
+  revenue: number;
+}
+
+export interface HourlySalesResponse {
+  from: string;
+  to: string;
+  total_orders: number;
+  total_revenue: number;
+  peak_hour: number | null;
+  hours: HourlySalesPoint[];
+}
+
+export interface StaffPerformanceItem {
+  user_id: string | null;
+  full_name: string;
+  role: string;
+  paid_orders_count: number;
+  total_revenue: number;
+  avg_order_value: number;
+  cancelled_orders_count: number;
+  refunded_orders_count: number;
+  refunded_amount: number;
+}
+
+export interface StaffPerformanceResponse {
+  from: string;
+  to: string;
+  items: StaffPerformanceItem[];
+}
+
+// ---------------------------------------------------------------------
+// Phase 5: HR, Schedules, Attendance & Payroll
+// ---------------------------------------------------------------------
+export type EmploymentType = 'full_time' | 'part_time';
+export type WorkShiftName = 'morning' | 'afternoon' | 'evening' | 'full';
+
+export interface StaffProfileView {
+  user_id: string;
+  username: string;
+  full_name: string;
+  role: UserRole;
+  is_active: boolean;
+  has_pin: boolean;
+  employment_type: EmploymentType;
+  hourly_rate: number;
+  monthly_salary: number;
+  monthly_allowance: number;
+  standard_hours_per_month: number;
+  bank_info: string;
+  notes: string;
+  updated_at: string | null;
+}
+
+export interface WorkScheduleRow {
+  id: string;
+  user_id: string;
+  user_full_name: string;
+  user_role: UserRole;
+  work_date: string;
+  shift_name: WorkShiftName;
+  start_time: string;
+  end_time: string;
+  note: string;
+  created_by: string | null;
+  created_at: string;
+}
+
+export interface AttendanceRow {
+  id: string;
+  user_id: string;
+  user_full_name: string;
+  user_role: UserRole;
+  work_date: string;
+  clock_in_at: string;
+  clock_out_at: string | null;
+  worked_minutes: number;
+  clock_in_method: 'pin' | 'web';
+  note: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PayrollSummaryItem {
+  user_id: string;
+  username: string;
+  full_name: string;
+  role: UserRole;
+  employment_type: EmploymentType;
+  hourly_rate: number;
+  monthly_salary: number;
+  monthly_allowance: number;
+  standard_hours_per_month: number;
+  session_count: number;
+  open_sessions_count: number;
+  attendance_days: number;
+  worked_minutes: number;
+  worked_hours: number;
+  base_pay: number;
+  allowance_pay: number;
+  estimated_wage: number;
+}
+
+export interface PayrollSummaryResponse {
+  from: string;
+  to: string;
+  total_worked_minutes: number;
+  total_worked_hours: number;
+  total_estimated_payroll: number;
+  items: PayrollSummaryItem[];
+}

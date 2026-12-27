@@ -2,13 +2,16 @@ pub mod audit;
 pub mod auth;
 pub mod cash_ledger;
 pub mod crm;
+pub mod finance;
 pub mod health;
+pub mod hr;
 pub mod inventory;
 pub mod kds;
 pub mod menu;
 pub mod orders;
 pub mod promotions;
 pub mod recipes;
+pub mod reports;
 pub mod settings;
 pub mod shifts;
 pub mod suppliers;
@@ -242,7 +245,65 @@ pub fn create_router(db: DbPool, config: Config) -> Router {
                 .put(promotions::update_promotion)
                 .patch(promotions::update_promotion)
                 .delete(promotions::delete_promotion),
-        );
+        )
+        // Phase 5: Finance (Fund Accounts, Ledger, Expenses, P&L & Break-even)
+        .route("/finance/fund-accounts", get(finance::list_fund_accounts))
+        .route(
+            "/finance/fund-accounts/transfer",
+            post(finance::transfer_funds),
+        )
+        .route(
+            "/finance/transactions",
+            get(finance::list_transactions),
+        )
+        .route(
+            "/finance/transactions/manual",
+            post(finance::create_manual_transaction),
+        )
+        .route(
+            "/finance/expense-categories",
+            get(finance::list_expense_categories).post(finance::create_expense_category),
+        )
+        .route(
+            "/finance/expenses",
+            get(finance::list_expenses).post(finance::create_expense),
+        )
+        .route(
+            "/finance/expenses/{id}",
+            put(finance::update_expense)
+                .patch(finance::update_expense)
+                .delete(finance::delete_expense),
+        )
+        .route("/finance/pnl", get(finance::get_pnl))
+        // Phase 5: Advanced Reports & CSV Export
+        .route(
+            "/reports/menu-engineering",
+            get(reports::menu_engineering),
+        )
+        .route("/reports/hourly-sales", get(reports::hourly_sales))
+        .route(
+            "/reports/staff-performance",
+            get(reports::staff_performance),
+        )
+        .route("/reports/export.csv", get(reports::export_csv))
+        // Phase 5: HR, Schedules, Attendance & Payroll
+        .route("/hr/staff-profiles", get(hr::list_staff_profiles))
+        .route(
+            "/hr/staff-profiles/{user_id}",
+            put(hr::upsert_staff_profile).patch(hr::upsert_staff_profile),
+        )
+        .route(
+            "/hr/schedules",
+            get(hr::list_schedules).post(hr::create_schedule),
+        )
+        .route(
+            "/hr/schedules/{id}",
+            axum::routing::delete(hr::delete_schedule),
+        )
+        .route("/hr/attendance", get(hr::list_attendance))
+        .route("/hr/attendance/clock-in", post(hr::clock_in))
+        .route("/hr/attendance/clock-out", post(hr::clock_out))
+        .route("/hr/payroll-summary", get(hr::payroll_summary));
 
     Router::new()
         .nest("/api", api_routes)

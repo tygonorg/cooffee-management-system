@@ -5,7 +5,7 @@ use sqlx::{PgConnection, Postgres, QueryBuilder, Sqlite, SqliteConnection, Trans
 use uuid::Uuid;
 
 use crate::{
-    db::{DbPool, time},
+    db::{DbPool, finance, time},
     error::{AppError, AppResult},
     models::{
         CashLedgerEntry, CashMovementEntry, CloseShiftRequest, CreateCashMovementRequest,
@@ -253,6 +253,10 @@ impl DbPool {
 
         let movement_id = Uuid::new_v4().to_string();
         let now = Utc::now();
+        let tx_date = time::local_date_key(
+            now,
+            &self.get_store_settings("Asia/Ho_Chi_Minh").await?.timezone,
+        );
 
         let shift_id = match self {
             Self::Sqlite(pool) => {
@@ -285,6 +289,19 @@ impl DbPool {
                 .execute(&mut *tx)
                 .await?;
 
+                if movement_type == "cash_drop" {
+                    finance::record_shift_cash_drop_sqlite(
+                        &mut tx,
+                        req.amount,
+                        &movement_id,
+                        &format!("Nộp tiền giữa ca: {}", reason),
+                        &tx_date,
+                        actor_id,
+                        now,
+                    )
+                    .await?;
+                }
+
                 tx.commit().await?;
                 shift_id
             }
@@ -293,6 +310,11 @@ impl DbPool {
                 sqlx::query("SELECT pg_advisory_xact_lock(71003)")
                     .execute(&mut *tx)
                     .await?;
+                if movement_type == "cash_drop" {
+                    sqlx::query("SELECT pg_advisory_xact_lock(71006)")
+                        .execute(&mut *tx)
+                        .await?;
+                }
 
                 let shift_id: String = sqlx::query_scalar(
                     "SELECT id FROM shifts WHERE status = 'open' ORDER BY opened_at DESC LIMIT 1",
@@ -321,6 +343,19 @@ impl DbPool {
                 .bind(now)
                 .execute(&mut *tx)
                 .await?;
+
+                if movement_type == "cash_drop" {
+                    finance::record_shift_cash_drop_pg(
+                        &mut tx,
+                        req.amount,
+                        &movement_id,
+                        &format!("Nộp tiền giữa ca: {}", reason),
+                        &tx_date,
+                        actor_id,
+                        now,
+                    )
+                    .await?;
+                }
 
                 tx.commit().await?;
                 shift_id
@@ -423,6 +458,10 @@ impl DbPool {
         let closing_note = req.closing_note.trim().to_string();
         let denom_json = serde_json::to_string(&normalized_denoms)
             .map_err(|e| AppError::Internal(format!("Lỗi lưu bảng mệnh giá: {}", e)))?;
+        let tx_date = time::local_date_key(
+            now,
+            &self.get_store_settings("Asia/Ho_Chi_Minh").await?.timezone,
+        );
 
         let closed_shift_id = match self {
             Self::Sqlite(pool) => {
@@ -497,18 +536,36 @@ impl DbPool {
                 .execute(&mut *tx)
                 .await?;
 
+                if req.cash_dropped_to_safe > 0 {
+                    finance::record_shift_cash_drop_sqlite(
+                        &mut tx,
+                        req.cash_dropped_to_safe,
+                        &shift_id,
+                        "Nộp tiền mặt chốt ca về quỹ tổng",
+                        &tx_date,
+                        actor_id,
+                        now,
+                    )
+                    .await?;
+                }
+
                 tx.commit().await?;
                 shift_id
             }
             Self::Postgres(pool) => {
                 let mut tx = pool.begin().await?;
-                // Consistent lock order: 71002 (cash_ledger) -> 71003 (shifts)
+                // Consistent lock order: 71002 (cash_ledger) -> 71003 (shifts) -> 71006 (finance)
                 sqlx::query("SELECT pg_advisory_xact_lock(71002)")
                     .execute(&mut *tx)
                     .await?;
                 sqlx::query("SELECT pg_advisory_xact_lock(71003)")
                     .execute(&mut *tx)
                     .await?;
+                if req.cash_dropped_to_safe > 0 {
+                    sqlx::query("SELECT pg_advisory_xact_lock(71006)")
+                        .execute(&mut *tx)
+                        .await?;
+                }
 
                 let (shift_id, opening_float): (String, i64) = sqlx::query_as(
                     "SELECT id, opening_float FROM shifts WHERE status = 'open' ORDER BY opened_at DESC LIMIT 1",
@@ -578,6 +635,19 @@ impl DbPool {
                 .bind(&shift_id)
                 .execute(&mut *tx)
                 .await?;
+
+                if req.cash_dropped_to_safe > 0 {
+                    finance::record_shift_cash_drop_pg(
+                        &mut tx,
+                        req.cash_dropped_to_safe,
+                        &shift_id,
+                        "Nộp tiền mặt chốt ca về quỹ tổng",
+                        &tx_date,
+                        actor_id,
+                        now,
+                    )
+                    .await?;
+                }
 
                 tx.commit().await?;
                 shift_id

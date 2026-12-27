@@ -1,11 +1,16 @@
 import type {
   CashLedgerEntryType,
   CashMovementType,
+  CostType,
   CustomerTier,
+  EmploymentType,
   FundSource,
+  FundTxCategory,
+  FundTxType,
   InventoryTxType,
   KitchenStatus,
   LoyaltyTxType,
+  MenuQuadrant,
   OrderChannel,
   OrderStatus,
   PaymentMethod,
@@ -15,6 +20,7 @@ import type {
   PromoType,
   TableStatus,
   UserRole,
+  WorkShiftName,
 } from '../types';
 
 export const DEFAULT_TIMEZONE = 'Asia/Ho_Chi_Minh';
@@ -216,6 +222,17 @@ export const AUDIT_ACTION_LABELS: Record<string, { label: string; color: string 
   'promotion.update': { label: 'Sửa khuyến mãi', color: 'bg-amber-50 text-amber-800 ring-amber-200' },
   'promotion.delete': { label: 'Xóa khuyến mãi', color: 'bg-rose-50 text-rose-700 ring-rose-200' },
   'promotion.deactivate': { label: 'Ngừng kích hoạt KM', color: 'bg-orange-50 text-orange-800 ring-orange-200' },
+  'finance.fund_transfer': { label: 'Chuyển quỹ nội bộ', color: 'bg-indigo-50 text-indigo-700 ring-indigo-200' },
+  'finance.manual_transaction': { label: 'Thu/Chi sổ quỹ thủ công', color: 'bg-amber-50 text-amber-800 ring-amber-200' },
+  'expense_category.create': { label: 'Thêm danh mục chi phí', color: 'bg-sky-50 text-sky-700 ring-sky-200' },
+  'expense.create': { label: 'Tạo phiếu chi phí', color: 'bg-rose-50 text-rose-700 ring-rose-200' },
+  'expense.update': { label: 'Cập nhật phiếu chi phí', color: 'bg-amber-50 text-amber-800 ring-amber-200' },
+  'expense.delete': { label: 'Xóa phiếu chi phí', color: 'bg-slate-100 text-slate-700 ring-slate-200' },
+  'hr.staff_profile_update': { label: 'Cập nhật hồ sơ lương', color: 'bg-sky-50 text-sky-700 ring-sky-200' },
+  'hr.schedule_create': { label: 'Tạo lịch phân ca', color: 'bg-emerald-50 text-emerald-700 ring-emerald-200' },
+  'hr.schedule_delete': { label: 'Xóa lịch phân ca', color: 'bg-slate-100 text-slate-700 ring-slate-200' },
+  'hr.clock_in': { label: 'Chấm công vào ca', color: 'bg-emerald-50 text-emerald-700 ring-emerald-200' },
+  'hr.clock_out': { label: 'Chấm công ra ca', color: 'bg-indigo-50 text-indigo-700 ring-indigo-200' },
 };
 
 export const ENTITY_TYPE_LABELS: Record<string, string> = {
@@ -236,6 +253,13 @@ export const ENTITY_TYPE_LABELS: Record<string, string> = {
   stocktake: 'Phiếu kiểm kho',
   customer: 'Khách hàng',
   promotion: 'Khuyến mãi',
+  fund_account: 'Tài khoản quỹ',
+  financial_transaction: 'Giao dịch sổ quỹ',
+  expense_category: 'Danh mục chi phí',
+  expense: 'Chi phí vận hành',
+  staff_profile: 'Hồ sơ lương',
+  work_schedule: 'Lịch phân ca',
+  attendance: 'Chấm công',
 };
 
 export const CUSTOMER_TIER_META: Record<
@@ -486,4 +510,77 @@ export function buildVietQrPreviewUrl(params: {
 
 export function isManagementRole(role: UserRole): boolean {
   return role === 'admin' || role === 'manager';
+}
+
+export const FUND_TX_TYPE_META: Record<FundTxType, { label: string; badgeClass: string; sign: string }> = {
+  inflow: { label: 'Thu vào', badgeClass: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200', sign: '+' },
+  outflow: { label: 'Chi ra', badgeClass: 'bg-rose-50 text-rose-700 ring-1 ring-rose-200', sign: '-' },
+  transfer_in: { label: 'Nhận chuyển quỹ', badgeClass: 'bg-sky-50 text-sky-700 ring-1 ring-sky-200', sign: '+' },
+  transfer_out: { label: 'Chuyển quỹ đi', badgeClass: 'bg-amber-50 text-amber-800 ring-1 ring-amber-200', sign: '-' },
+};
+
+export const FUND_TX_CATEGORY_LABELS: Record<FundTxCategory, string> = {
+  pos_bank_sale: 'POS Chuyển khoản',
+  pos_card_sale: 'POS Quẹt thẻ',
+  pos_ewallet_sale: 'POS Ví điện tử',
+  pos_refund: 'Hoàn tiền POS',
+  shift_cash_drop: 'Nộp tiền ca về quỹ',
+  supplier_payment: 'Thanh toán NCC',
+  operating_expense: 'Chi phí vận hành',
+  manual_in: 'Thu thủ công',
+  manual_out: 'Chi thủ công',
+  fund_transfer: 'Chuyển quỹ nội bộ',
+};
+
+export const COST_TYPE_META: Record<CostType, { label: string; badgeClass: string }> = {
+  fixed: { label: 'Định phí', badgeClass: 'bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200' },
+  variable: { label: 'Biến phí', badgeClass: 'bg-amber-50 text-amber-800 ring-1 ring-amber-200' },
+};
+
+export const MENU_QUADRANT_META: Record<MenuQuadrant, { label: string; desc: string; badgeClass: string }> = {
+  star: {
+    label: 'Ngôi sao (Star)',
+    desc: 'Bán chạy & lãi cao — ưu tiên quảng bá',
+    badgeClass: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200',
+  },
+  plowhorse: {
+    label: 'Bò sữa (Plowhorse)',
+    desc: 'Bán chạy nhưng lãi thấp — cân nhắc tối ưu giá vốn',
+    badgeClass: 'bg-sky-50 text-sky-700 ring-1 ring-sky-200',
+  },
+  puzzle: {
+    label: 'Tiềm năng (Puzzle)',
+    desc: 'Lãi cao nhưng bán chậm — đẩy upsell/combo',
+    badgeClass: 'bg-amber-50 text-amber-800 ring-1 ring-amber-200',
+  },
+  dog: {
+    label: 'Cần xem xét (Dog)',
+    desc: 'Bán chậm & lãi thấp — cân nhắc tinh gọn menu',
+    badgeClass: 'bg-rose-50 text-rose-700 ring-1 ring-rose-200',
+  },
+};
+
+export const WORK_SHIFT_META: Record<WorkShiftName, { label: string; time: string; start: string; end: string; chipClass: string }> = {
+  morning: { label: 'Ca sáng', time: '07:00–12:00', start: '07:00', end: '12:00', chipClass: 'bg-amber-50 text-amber-800 ring-1 ring-amber-200' },
+  afternoon: { label: 'Ca chiều', time: '12:00–17:00', start: '12:00', end: '17:00', chipClass: 'bg-sky-50 text-sky-800 ring-1 ring-sky-200' },
+  evening: { label: 'Ca tối', time: '17:00–22:00', start: '17:00', end: '22:00', chipClass: 'bg-indigo-50 text-indigo-800 ring-1 ring-indigo-200' },
+  full: { label: 'Cả ngày', time: '07:00–22:00', start: '07:00', end: '22:00', chipClass: 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200' },
+};
+
+export const EMPLOYMENT_TYPE_META: Record<EmploymentType, { label: string; badgeClass: string }> = {
+  full_time: { label: 'Toàn thời gian', badgeClass: 'bg-sky-50 text-sky-700 ring-1 ring-sky-200' },
+  part_time: { label: 'Bán thời gian', badgeClass: 'bg-amber-50 text-amber-800 ring-1 ring-amber-200' },
+};
+
+export function firstDayOfMonthInputValue(): string {
+  const today = todayDateInputValue();
+  return `${today.slice(0, 7)}-01`;
+}
+
+export function formatMinutesToHoursText(minutes: number): string {
+  const hrs = Math.floor(Math.max(0, minutes) / 60);
+  const rem = Math.max(0, minutes) % 60;
+  if (hrs === 0) return `${rem} phút`;
+  if (rem === 0) return `${hrs} giờ`;
+  return `${hrs}g ${rem}p`;
 }

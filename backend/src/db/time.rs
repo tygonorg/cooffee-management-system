@@ -97,6 +97,53 @@ pub fn format_stocktake_date_prefix(now_utc: DateTime<Utc>, tz: &str) -> String 
     format!("KK-{}-", local_date.format("%Y%m%d"))
 }
 
+pub fn format_expense_date_prefix(now_utc: DateTime<Utc>, tz: &str) -> String {
+    let offset = parse_timezone_offset(tz);
+    let local_date = now_utc.with_timezone(&offset).date_naive();
+    format!("CP-{}-", local_date.format("%Y%m%d"))
+}
+
+pub fn local_hour_from_utc(dt_utc: DateTime<Utc>, tz: &str) -> u32 {
+    use chrono::Timelike;
+    let offset = parse_timezone_offset(tz);
+    dt_utc.with_timezone(&offset).hour()
+}
+
+/// Resolves optional `from` / `to` (`YYYY-MM-DD`) defaulting to `[first_day_of_month, today]`.
+pub fn resolve_period_dates(
+    from: Option<&str>,
+    to: Option<&str>,
+    tz: &str,
+) -> AppResult<(NaiveDate, NaiveDate, DateTime<Utc>, DateTime<Utc>)> {
+    use chrono::Datelike;
+    let today = local_today(tz);
+    let default_from = NaiveDate::from_ymd_opt(today.year(), today.month(), 1).unwrap_or(today);
+
+    let from_date = match from.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(f) => parse_date_param(f)?,
+        None => default_from,
+    };
+    let to_date = match to.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(t) => parse_date_param(t)?,
+        None => today,
+    };
+    if from_date > to_date {
+        return Err(AppError::BadRequest(format!(
+            "Ngày bắt đầu ({}) không được lớn hơn ngày kết thúc ({}).",
+            from_date.format("%Y-%m-%d"),
+            to_date.format("%Y-%m-%d")
+        )));
+    }
+    if (to_date - from_date).num_days() > 3660 {
+        return Err(AppError::BadRequest(
+            "Khoảng thời gian báo cáo tối đa là 10 năm.".to_string(),
+        ));
+    }
+    let (start_utc, _) = local_date_bounds_utc(from_date, tz);
+    let (_, end_utc) = local_date_bounds_utc(to_date, tz);
+    Ok((from_date, to_date, start_utc, end_utc))
+}
+
 pub fn local_date_from_utc(now_utc: DateTime<Utc>, tz: &str) -> NaiveDate {
     let offset = parse_timezone_offset(tz);
     now_utc.with_timezone(&offset).date_naive()

@@ -1,10 +1,13 @@
 pub mod audit;
 pub mod common;
 pub mod crm;
+pub mod finance;
+pub mod hr;
 pub mod inventory;
 pub mod kds;
 pub mod menu;
 pub mod order;
+pub mod reports;
 pub mod settings;
 pub mod shift;
 pub mod table;
@@ -12,6 +15,27 @@ pub mod user;
 
 pub use audit::{AuditLogEntry, AuditLogListResponse, AuditLogQuery, NewAuditLog};
 pub use common::{HealthResponse, OverviewResponse};
+pub use finance::{
+    CreateExpenseCategoryRequest, CreateExpenseRequest, ExpenseCategory, ExpenseListResponse,
+    ExpenseRow, FinancialTransactionListResponse, FinancialTransactionRow, FundAccount,
+    ListExpensesQuery, ListFinancialTransactionsQuery, ManualTransactionRequest, PnlDailyPoint,
+    PnlExpenseBreakdownItem, PnlStatementResponse, TransferFundRequest, TransferFundResponse,
+    UpdateExpenseRequest, allocate_expense_to_range, fund_source_to_account_code,
+    payment_method_to_fund_info, validate_cost_type,
+    validate_expense_recurrence, validate_fund_category, validate_fund_tx_type,
+    validate_manual_tx_type,
+};
+pub use hr::{
+    AttendanceRow, ClockInRequest, ClockOutRequest, CreateWorkScheduleRequest,
+    ListAttendanceQuery, ListSchedulesQuery, PayrollSummaryItem, PayrollSummaryQuery,
+    PayrollSummaryResponse, StaffProfileView, UpsertStaffProfileRequest, WorkScheduleRow,
+    compute_estimated_wage, validate_employment_type, validate_shift_name,
+};
+pub use reports::{
+    ExportCsvQuery, HourlySalesPoint, HourlySalesResponse, MenuEngineeringItem,
+    MenuEngineeringResponse, ReportRangeQuery, StaffPerformanceItem, StaffPerformanceResponse,
+    csv_row,
+};
 pub use crm::{
     AdjustPointsRequest, AdjustPointsResponse, ComboItemRequirement, ComboItemView,
     CreateCustomerRequest, CreatePromotionRequest, Customer, CustomerDetail, CustomerListResponse,

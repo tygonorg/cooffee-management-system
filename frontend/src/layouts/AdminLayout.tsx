@@ -22,6 +22,7 @@ import {
   HeartHandshake,
   Wallet,
   Receipt,
+  CalendarClock,
 } from 'lucide-react';
 import { api } from '../api/client';
 import { useAuth } from '../contexts/AuthContext';
@@ -101,6 +102,18 @@ const OPERATIONS_NAV_ITEMS: NavItem[] = [
     icon: <HeartHandshake className="h-[18px] w-[18px]" />,
     roles: ['admin', 'manager', 'cashier'],
   },
+  {
+    to: '/finance',
+    label: 'Tài chính, P&L & Báo cáo',
+    icon: <Wallet className="h-[18px] w-[18px]" />,
+    roles: ['admin', 'manager'],
+  },
+  {
+    to: '/hr',
+    label: 'Phân ca & Chấm công',
+    icon: <CalendarClock className="h-[18px] w-[18px]" />,
+    roles: ['admin', 'manager', 'cashier', 'barista'],
+  },
 ];
 
 const SYSTEM_NAV_ITEMS: NavItem[] = [
@@ -121,16 +134,6 @@ const SYSTEM_NAV_ITEMS: NavItem[] = [
     label: 'Cài đặt quán',
     icon: <Settings className="h-[18px] w-[18px]" />,
     roles: ['admin'],
-  },
-];
-
-const ROADMAP_NAV_ITEMS: NavItem[] = [
-  {
-    to: '/roadmap/finance',
-    label: 'Sổ quỹ & Báo cáo P&L',
-    icon: <Wallet className="h-[17px] w-[17px]" />,
-    roles: ['admin'],
-    phase: 'P5',
   },
 ];
 
@@ -174,6 +177,14 @@ const ROUTE_TITLES: Record<string, { title: string; subtitle: string }> = {
   '/crm': {
     title: 'Khách hàng (CRM), Tích điểm & Khuyến mãi',
     subtitle: 'Hồ sơ thành viên, hạng Bạc/Vàng, lịch sử điểm, Voucher, Happy Hour & Combo',
+  },
+  '/finance': {
+    title: 'Tài chính, Sổ quỹ, P&L & Phân tích',
+    subtitle: 'Báo cáo lãi/lỗ quản trị, điểm hòa vốn, đa tài khoản quỹ, chi phí phân bổ, Menu Engineering & xuất CSV',
+  },
+  '/hr': {
+    title: 'Nhân sự, Phân ca & Chấm công',
+    subtitle: 'Chấm công nhanh bằng mã PIN tại quầy, lịch phân ca tuần & bảng công ước tính lương',
   },
   '/users': {
     title: 'Nhân sự & Tài khoản',
@@ -224,19 +235,12 @@ export function AdminLayout({ children }: { children: ReactNode }) {
 
   const visibleOps = OPERATIONS_NAV_ITEMS.filter((item) => canSee(item.roles));
   const visibleSystem = SYSTEM_NAV_ITEMS.filter((item) => canSee(item.roles));
-  const visibleRoadmap = ROADMAP_NAV_ITEMS.filter((item) => canSee(item.roles));
 
   const pageMeta =
-    ROUTE_TITLES[location.pathname] ??
-    (location.pathname.startsWith('/roadmap/')
-      ? {
-          title: 'Lộ trình phát triển',
-          subtitle: 'Các phân hệ tiếp theo theo tài liệu CAFE_MANAGEMENT_PLAN.md',
-        }
-      : {
-          title: 'Cafe Management',
-          subtitle: 'Hệ thống quản lý quán cà phê',
-        });
+    ROUTE_TITLES[location.pathname] ?? {
+      title: 'Cafe Management',
+      subtitle: 'Hệ thống quản lý quán cà phê',
+    };
 
   const handleQuickSwitch = () => {
     logout();
@@ -261,7 +265,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
               {settings?.store_name ?? 'Cà Phê Mộc'}
             </p>
             <p className="text-[11px] font-medium text-espresso-300">
-              Vận hành · Phase 4
+              Vận hành · Phase 5
             </p>
           </div>
         </div>
@@ -278,7 +282,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
       {/* Navigation */}
       <nav className="flex-1 overflow-y-auto px-3 py-4">
         <p className="mb-2 px-3 text-[10px] font-semibold tracking-wider text-espresso-400 uppercase">
-          Vận hành quán (Phase 1–4)
+          Vận hành quán (Phase 1–5)
         </p>
         <div className="space-y-1">
           {visibleOps.map((item) => (
@@ -325,33 +329,6 @@ export function AdminLayout({ children }: { children: ReactNode }) {
             </div>
           </>
         )}
-
-        <p className="mt-5 mb-2 px-3 text-[10px] font-semibold tracking-wider text-espresso-400 uppercase">
-          Lộ trình (Phase 5)
-        </p>
-        <div className="space-y-0.5">
-          {visibleRoadmap.map((item) => (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              className={({ isActive }) =>
-                `flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-[13px] font-medium transition ${
-                  isActive
-                    ? 'bg-espresso-800 text-roast-300'
-                    : 'text-espresso-300/85 hover:bg-espresso-800/60 hover:text-cream-100'
-                }`
-              }
-            >
-              <span className="flex items-center gap-2.5 truncate">
-                {item.icon}
-                <span className="truncate">{item.label}</span>
-              </span>
-              <span className="shrink-0 rounded-md bg-espresso-800 px-1.5 py-0.5 text-[10px] font-semibold text-espresso-300 ring-1 ring-espresso-700">
-                {item.phase}
-              </span>
-            </NavLink>
-          ))}
-        </div>
       </nav>
 
       {/* Footer: Health + User */}
