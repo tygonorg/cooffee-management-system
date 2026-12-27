@@ -208,7 +208,7 @@ def run(runner: TestRunner, _ctx: TestContext) -> None:
         assert_eq(sqlite_files, pg_files, "Danh sách file migration SQLite vs Postgres khác nhau")
         for expected in (INIT_MIGRATION, PHASE0_MIGRATION, PHASE1_MIGRATION, PHASE2_MIGRATION):
             assert_true(expected in sqlite_files, f"Thiếu file migration bắt buộc {expected}")
-        assert_eq(len(sqlite_files), 4, "Phase 2 kỳ vọng đúng 4 file migration")
+        assert_true(len(sqlite_files) >= 4, "Phase 2 trở đi cần ít nhất 4 file migration")
 
         s_init, p_init = _read_pair(INIT_MIGRATION)
         assert_eq(list(_parse_tables(s_init).keys()), ["items"], "init.sql SQLite bị thay đổi")
