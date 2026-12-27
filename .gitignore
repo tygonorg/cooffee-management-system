@@ -18,3 +18,7 @@ frontend/.env.local
 
 # OS
 .DS_Store
+
+# Python (test runner cache)
+__pycache__/
+*.pyc
