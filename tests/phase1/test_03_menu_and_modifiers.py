@@ -471,7 +471,10 @@ def run(runner: TestRunner, ctx: TestContext) -> None:
             query={"include_inactive": "true"},
         )
         assert_status(resp, 200)
-        assert_true(any(c["id"] == hidden_cat["id"] for c in resp.json_body))
+        assert_true(
+            any(c["id"] == hidden_cat["id"] for c in resp.json_body),
+            "include_inactive=true phải trả danh mục đang ẩn",
+        )
 
         resp_active = ctx.client.request(
             "GET",
@@ -480,7 +483,10 @@ def run(runner: TestRunner, ctx: TestContext) -> None:
             query={"include_inactive": "false"},
         )
         assert_status(resp_active, 200)
-        assert_true(all(c["id"] != hidden_cat["id"] for c in resp_active.json_body))
+        assert_true(
+            all(c["id"] != hidden_cat["id"] for c in resp_active.json_body),
+            "include_inactive=false không được trả danh mục đang ẩn",
+        )
 
     def tc_033() -> None:
         _, prod = _ensure_cat_and_prod()

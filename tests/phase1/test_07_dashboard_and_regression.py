@@ -78,8 +78,14 @@ def run(runner: TestRunner, ctx: TestContext) -> None:
         pb_sum = sum(p["total_amount"] for p in s["payment_breakdown"])
         assert_eq(pb_sum, s["today_revenue"], "Tổng payment_breakdown hôm nay phải khớp today_revenue")
         for p in s["payment_breakdown"]:
-            assert_true(p["method"] in {"cash", "bank_transfer", "card", "ewallet"})
-            assert_true(p["transaction_count"] >= 1)
+            assert_true(
+                p["method"] in {"cash", "bank_transfer", "card", "ewallet"},
+                f"Phương thức thanh toán không hợp lệ trong breakdown: {p['method']!r}",
+            )
+            assert_true(
+                p["transaction_count"] >= 1,
+                f"transaction_count của {p['method']!r} phải >= 1",
+            )
 
     def tc_092() -> None:
         s = state.get("summary") or get_sales_summary(ctx)
@@ -121,7 +127,10 @@ def run(runner: TestRunner, ctx: TestContext) -> None:
             assert_eq(ov["average_order_value"], summary["average_order_value"])
             assert_eq(ov["current_cash_balance"], summary["current_cash_balance"])
             assert_eq(ov["open_tables_count"], summary["open_tables_count"])
-            assert_true(isinstance(ov["active_products_count"], int) and ov["active_products_count"] >= 1)
+            assert_true(
+                isinstance(ov["active_products_count"], int) and ov["active_products_count"] >= 1,
+                "active_products_count phải là số nguyên >= 1",
+            )
 
     def tc_094() -> None:
         for role in ("cashier", "barista"):

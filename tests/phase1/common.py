@@ -6,6 +6,7 @@ Reuses safe base primitives from tests/phase0/common.py without modifying them.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import sqlite3
 import sys
@@ -16,29 +17,41 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-PHASE0_DIR = REPO_ROOT / "tests" / "phase0"
-if str(PHASE0_DIR) not in sys.path:
-    sys.path.insert(0, str(PHASE0_DIR))
+PHASE0_COMMON_PATH = REPO_ROOT / "tests" / "phase0" / "common.py"
 
-from common import (  # noqa: E402
-    BACKEND_DIR,
-    DEMO_ACCOUNTS,
-    DEV_DB_PATH,
-    HttpClient,
-    HttpResponse,
-    SkipTest,
-    SpawnedBackend,
-    TestContext,
-    TestRunner,
-    assert_eq,
-    assert_error_json,
-    assert_no_secret_keys,
-    assert_status,
-    assert_true,
-    generate_run_id,
-    iter_all_audit_logs,
-    pick_free_port,
-)
+
+def _load_phase0_common() -> Any:
+    existing = sys.modules.get("phase0_common")
+    if existing is not None:
+        return existing
+    spec = importlib.util.spec_from_file_location("phase0_common", PHASE0_COMMON_PATH)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Không thể nạp module dùng chung từ {PHASE0_COMMON_PATH}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["phase0_common"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+_p0 = _load_phase0_common()
+
+BACKEND_DIR = _p0.BACKEND_DIR
+DEMO_ACCOUNTS = _p0.DEMO_ACCOUNTS
+DEV_DB_PATH = _p0.DEV_DB_PATH
+HttpClient = _p0.HttpClient
+HttpResponse = _p0.HttpResponse
+SkipTest = _p0.SkipTest
+SpawnedBackend = _p0.SpawnedBackend
+TestContext = _p0.TestContext
+TestRunner = _p0.TestRunner
+assert_eq = _p0.assert_eq
+assert_error_json = _p0.assert_error_json
+assert_no_secret_keys = _p0.assert_no_secret_keys
+assert_status = _p0.assert_status
+assert_true = _p0.assert_true
+generate_run_id = _p0.generate_run_id
+iter_all_audit_logs = _p0.iter_all_audit_logs
+pick_free_port = _p0.pick_free_port
 
 VN_TZ = timezone(timedelta(hours=7))
 

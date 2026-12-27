@@ -175,7 +175,10 @@ def run(runner: TestRunner, ctx: TestContext) -> None:
             query={"zone_id": zone["id"], "include_inactive": "true"},
         )
         assert_status(with_inactive, 200)
-        assert_true(any(t["id"] == inactive_tbl["id"] for t in with_inactive.json_body))
+        assert_true(
+            any(t["id"] == inactive_tbl["id"] for t in with_inactive.json_body),
+            "include_inactive=true phải trả bàn inactive",
+        )
 
         bad = ctx.client.request("GET", "/api/tables", token=tok, query={"status": "unknown"})
         assert_status(bad, 400, "invalid table status filter")

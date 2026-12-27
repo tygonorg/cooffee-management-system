@@ -479,7 +479,10 @@ def run(runner: TestRunner, ctx: TestContext) -> None:
 
         cashier_id = ctx.demo_users["cashier"]["id"]
         by_cashier = get_cash_ledger(ctx, query={"cashier_id": cashier_id, "date": today})
-        assert_true(all(x["cashier_id"] == cashier_id for x in by_cashier["items"]))
+        assert_true(
+            all(x["cashier_id"] == cashier_id for x in by_cashier["items"]),
+            "Lọc theo cashier_id phải chỉ trả bút toán của đúng thu ngân",
+        )
 
         bad_type = ctx.client.request("GET", "/api/cash-ledger", token=_tokens()["admin"], query={"entry_type": "wire"})
         assert_status(bad_type, 400, "invalid cash_ledger entry_type")

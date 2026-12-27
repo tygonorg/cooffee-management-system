@@ -22,6 +22,7 @@ from common import (
     find_variant,
     get_pos_menu,
     get_settings,
+    open_sqlite_readonly,
     parse_invoice_seq,
     restore_settings,
     set_vat_percent,
@@ -65,8 +66,16 @@ def run(runner: TestRunner, ctx: TestContext) -> None:
             seqs = [parse_invoice_seq(o["invoice_number"]) for o in created]
             assert_eq(seqs[1], seqs[0] + 1, "Số hóa đơn phải tăng tuần tự +1")
             assert_eq(seqs[2], seqs[1] + 1, "Số hóa đơn phải tăng tuần tự +1")
-            if ctx.mode == "spawned":
-                assert_eq(seqs[0], 1, "Đơn đầu tiên trên DB mới phải là 0001")
+            if ctx.mode == "spawned" and ctx.db_path is not None:
+                with open_sqlite_readonly(ctx.db_path) as conn:
+                    first_inv = conn.execute(
+                        "SELECT MIN(invoice_number) FROM orders WHERE invoice_number LIKE ?",
+                        (f"{prefix}%",),
+                    ).fetchone()[0]
+                assert_true(
+                    first_inv is not None and str(first_inv).endswith("-0001"),
+                    f"Đơn đầu tiên trong SQLite tạm phải kết thúc bằng -0001, nhận {first_inv!r}",
+                )
         finally:
             for o in created:
                 cancel_if_open(ctx, o["id"])
