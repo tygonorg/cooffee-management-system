@@ -160,7 +160,7 @@ def run(runner: TestRunner, ctx: TestContext) -> None:
             conn_before.close()
 
         ctx.backend.restart()
-        ctx.demo_tokens.clear()
+        ctx.tokens.clear()
         tok2 = ctx.ensure_demo_tokens()["admin"]
 
         sup_after = len(ctx.client.request("GET", "/api/suppliers", token=tok2).json_body)

@@ -161,7 +161,7 @@ def run(runner: TestRunner, ctx: TestContext) -> None:
         cost_b = ctx.client.request("GET", "/api/recipes/cost-analysis", token=tok).json_body["theoretical_vs_actual"]
 
         ctx.backend.restart()
-        ctx.demo_tokens.clear()
+        ctx.tokens.clear()
         tok2 = ctx.ensure_demo_tokens()["admin"]
 
         sup_cnt_a = len(ctx.client.request("GET", "/api/suppliers", token=tok2).json_body)
