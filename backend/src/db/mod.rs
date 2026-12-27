@@ -1,5 +1,11 @@
 pub mod audit;
+pub mod cash_ledger;
+pub mod dashboard;
+pub mod menu;
+pub mod orders;
 pub mod settings;
+pub mod tables;
+pub mod time;
 pub mod users;
 
 use std::{path::Path, str::FromStr, time::Duration};
@@ -90,8 +96,10 @@ impl DbPool {
     pub async fn seed_demo_data_if_empty(&self, default_timezone: &str) -> AppResult<()> {
         let seeded_users = self.seed_demo_users_if_empty().await?;
         let seeded_settings = self.seed_default_settings_if_empty(default_timezone).await?;
+        let seeded_menu = self.seed_demo_menu_if_empty().await?;
+        let seeded_tables = self.seed_demo_zones_tables_if_empty().await?;
 
-        if seeded_users || seeded_settings {
+        if seeded_users || seeded_settings || seeded_menu || seeded_tables {
             self.record_audit_log(crate::models::NewAuditLog {
                 user_id: None,
                 action: "system.seed".to_string(),
@@ -100,6 +108,8 @@ impl DbPool {
                 details: serde_json::json!({
                     "seeded_users": seeded_users,
                     "seeded_settings": seeded_settings,
+                    "seeded_menu": seeded_menu,
+                    "seeded_tables": seeded_tables,
                     "timezone": default_timezone,
                 }),
             })

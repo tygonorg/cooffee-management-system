@@ -1,0 +1,991 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Coffee,
+  CreditCard,
+  Loader2,
+  Minus,
+  Plus,
+  RefreshCw,
+  Save,
+  Search,
+  ShoppingBag,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { api } from '../api/client';
+import { PosItemModal, type ConfiguredCartSelection } from '../components/PosItemModal';
+import { PaymentModal } from '../components/PaymentModal';
+import { ThermalReceipt } from '../components/ThermalReceipt';
+import type {
+  DiscountType,
+  OrderChannel,
+  OrderDetail,
+  OrderItemInput,
+  PaymentInput,
+  Product,
+} from '../types';
+import { CHANNEL_META, formatVnd } from '../utils/format';
+
+interface DraftLine {
+  localId: string;
+  productId: string;
+  productName: string;
+  variantId: string | null;
+  variantName: string;
+  modifierOptionIds: string[];
+  modifierNames: string[];
+  unitPrice: number;
+  quantity: number;
+  notes: string;
+}
+
+const DELIVERY_SOURCES = ['GrabFood', 'ShopeeFood', 'BeFood', 'Tự giao'];
+
+function computeTotals(
+  subtotal: number,
+  discountType: DiscountType,
+  discountValue: number,
+  vatPercent: number,
+) {
+  const safeVal = Math.max(0, Math.round(discountValue || 0));
+  const discountAmount =
+    discountType === 'percent'
+      ? Math.floor((subtotal * Math.min(100, safeVal) + 50) / 100)
+      : discountType === 'fixed'
+        ? Math.min(subtotal, safeVal)
+        : 0;
+  const afterDiscount = Math.max(0, subtotal - discountAmount);
+  const vatAmount = Math.floor((afterDiscount * vatPercent + 50) / 100);
+  const totalAmount = afterDiscount + vatAmount;
+  return { discountAmount, vatAmount, totalAmount };
+}
+
+export function PosPage() {
+  const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlOrderId = searchParams.get('orderId');
+  const urlTableId = searchParams.get('tableId');
+
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string>('all');
+  const [searchTerm, setSearchTerm] = useState('');
+  const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+
+  // Active order state (either editing an open server order or composing a new local cart)
+  const [activeOrderId, setActiveOrderId] = useState<string | null>(urlOrderId);
+  const [channel, setChannel] = useState<OrderChannel>(urlTableId ? 'dine_in' : 'take_away');
+  const [tableId, setTableId] = useState<string>(urlTableId ?? '');
+  const [deliverySource, setDeliverySource] = useState<string>('GrabFood');
+  const [discountType, setDiscountType] = useState<DiscountType>('none');
+  const [discountValue, setDiscountValue] = useState<number>(0);
+  const [notes, setNotes] = useState<string>('');
+  const [draftLines, setDraftLines] = useState<DraftLine[]>([]);
+
+  const [paymentModalOpen, setPaymentModalOpen] = useState(false);
+  const [paymentError, setPaymentError] = useState<string | null>(null);
+  const [completedOrder, setCompletedOrder] = useState<OrderDetail | null>(null);
+  const [receiptWidth, setReceiptWidth] = useState<'80mm' | '58mm'>('80mm');
+  const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+
+  const { data: menu, isLoading: menuLoading } = useQuery({
+    queryKey: ['pos-menu'],
+    queryFn: api.getPosMenu,
+  });
+
+  const { data: tables = [] } = useQuery({
+    queryKey: ['tables'],
+    queryFn: () => api.listTables({ include_inactive: false }),
+  });
+
+  const { data: store } = useQuery({
+    queryKey: ['settings'],
+    queryFn: api.getSettings,
+  });
+
+  const { data: loadedOrder, refetch: refetchLoadedOrder } = useQuery({
+    queryKey: ['order', activeOrderId],
+    queryFn: () => api.getOrder(activeOrderId!),
+    enabled: Boolean(activeOrderId),
+  });
+
+  useEffect(() => {
+    if (store?.receipt_paper_width) {
+      setReceiptWidth(store.receipt_paper_width);
+    }
+  }, [store?.receipt_paper_width]);
+
+  // If navigated with tableId that already has an active open order, load that order automatically
+  useEffect(() => {
+    if (urlOrderId) {
+      setActiveOrderId(urlOrderId);
+      return;
+    }
+    if (urlTableId && tables.length > 0) {
+      const target = tables.find((t) => t.id === urlTableId);
+      if (target) {
+        setChannel('dine_in');
+        setTableId(target.id);
+        if (target.active_order_id && target.active_order_id !== activeOrderId) {
+          setActiveOrderId(target.active_order_id);
+        }
+      }
+    }
+  }, [urlOrderId, urlTableId, tables, activeOrderId]);
+
+  useEffect(() => {
+    if (loadedOrder && loadedOrder.status === 'open') {
+      setChannel(loadedOrder.channel);
+      setTableId(loadedOrder.table_id ?? '');
+      setDeliverySource(loadedOrder.delivery_source ?? 'GrabFood');
+      setDiscountType(loadedOrder.discount_type);
+      setDiscountValue(loadedOrder.discount_value);
+      setNotes(loadedOrder.notes);
+    }
+  }, [loadedOrder]);
+
+  const invalidatePosQueries = () => {
+    void queryClient.invalidateQueries({ queryKey: ['tables'] });
+    void queryClient.invalidateQueries({ queryKey: ['orders'] });
+    void queryClient.invalidateQueries({ queryKey: ['cash-ledger'] });
+    void queryClient.invalidateQueries({ queryKey: ['sales-summary'] });
+    void queryClient.invalidateQueries({ queryKey: ['overview'] });
+  };
+
+  const resetCart = () => {
+    setActiveOrderId(null);
+    setDraftLines([]);
+    setDiscountType('none');
+    setDiscountValue(0);
+    setNotes('');
+    setChannel('take_away');
+    setTableId('');
+    setPaymentError(null);
+    setSearchParams({});
+  };
+
+  const filteredProducts = useMemo(() => {
+    if (!menu) return [];
+    const needle = searchTerm.trim().toLowerCase();
+    return menu.products.filter((p) => {
+      if (selectedCategoryId !== 'all' && p.category_id !== selectedCategoryId) {
+        return false;
+      }
+      if (!needle) return true;
+      return (
+        p.name.toLowerCase().includes(needle) ||
+        p.sku.toLowerCase().includes(needle) ||
+        p.description.toLowerCase().includes(needle)
+      );
+    });
+  }, [menu, selectedCategoryId, searchTerm]);
+
+  const addItemMutation = useMutation({
+    mutationFn: ({ orderId, items }: { orderId: string; items: OrderItemInput[] }) =>
+      api.addOrderItems(orderId, items),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(['order', updated.id], updated);
+      invalidatePosQueries();
+    },
+    onError: (err) => {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Không thể thêm món.',
+      });
+    },
+  });
+
+  const updateItemMutation = useMutation({
+    mutationFn: ({ orderId, itemId, quantity }: { orderId: string; itemId: string; quantity: number }) =>
+      api.updateOrderItem(orderId, itemId, { quantity }),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(['order', updated.id], updated);
+      invalidatePosQueries();
+    },
+  });
+
+  const deleteItemMutation = useMutation({
+    mutationFn: ({ orderId, itemId }: { orderId: string; itemId: string }) =>
+      api.deleteOrderItem(orderId, itemId),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(['order', updated.id], updated);
+      invalidatePosQueries();
+    },
+  });
+
+  const saveDraftMutation = useMutation({
+    mutationFn: async () => {
+      if (activeOrderId && loadedOrder) {
+        return api.updateOrder(activeOrderId, {
+          channel,
+          delivery_source: channel === 'delivery' ? deliverySource : null,
+          table_id: channel === 'dine_in' ? tableId || null : null,
+          clear_table: channel !== 'dine_in' || !tableId,
+          discount_type: discountType,
+          discount_value: discountValue,
+          notes,
+        });
+      }
+      return api.createOrder({
+        channel,
+        delivery_source: channel === 'delivery' ? deliverySource : null,
+        table_id: channel === 'dine_in' ? tableId || null : null,
+        discount_type: discountType,
+        discount_value: discountValue,
+        notes,
+        items: draftLines.map((l) => ({
+          product_id: l.productId,
+          variant_id: l.variantId,
+          quantity: l.quantity,
+          modifier_option_ids: l.modifierOptionIds,
+          notes: l.notes,
+        })),
+        payments: [],
+      });
+    },
+    onSuccess: (saved) => {
+      setActiveOrderId(saved.id);
+      setDraftLines([]);
+      queryClient.setQueryData(['order', saved.id], saved);
+      invalidatePosQueries();
+      setFeedback({
+        kind: 'success',
+        text: `Đã lưu đơn ${saved.invoice_number}${saved.table_name ? ` (${saved.table_name})` : ''}.`,
+      });
+    },
+    onError: (err) => {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Lưu đơn thất bại.',
+      });
+    },
+  });
+
+  const payMutation = useMutation({
+    mutationFn: async (payments: PaymentInput[]) => {
+      if (activeOrderId && loadedOrder) {
+        return api.payOrder(activeOrderId, {
+          payments,
+          discount_type: discountType,
+          discount_value: discountValue,
+          notes,
+        });
+      }
+      return api.createOrder({
+        channel,
+        delivery_source: channel === 'delivery' ? deliverySource : null,
+        table_id: channel === 'dine_in' ? tableId || null : null,
+        discount_type: discountType,
+        discount_value: discountValue,
+        notes,
+        items: draftLines.map((l) => ({
+          product_id: l.productId,
+          variant_id: l.variantId,
+          quantity: l.quantity,
+          modifier_option_ids: l.modifierOptionIds,
+          notes: l.notes,
+        })),
+        payments,
+      });
+    },
+    onSuccess: (paid) => {
+      setPaymentModalOpen(false);
+      setPaymentError(null);
+      setCompletedOrder(paid);
+      invalidatePosQueries();
+      resetCart();
+    },
+    onError: (err) => {
+      setPaymentError(err instanceof Error ? err.message : 'Thanh toán thất bại.');
+    },
+  });
+
+  const handleAddConfiguredItem = (sel: ConfiguredCartSelection) => {
+    setFeedback(null);
+    if (activeOrderId && loadedOrder?.status === 'open') {
+      addItemMutation.mutate({
+        orderId: activeOrderId,
+        items: [
+          {
+            product_id: sel.product.id,
+            variant_id: sel.variantId,
+            quantity: sel.quantity,
+            modifier_option_ids: sel.modifierOptionIds,
+            notes: sel.notes,
+          },
+        ],
+      });
+      return;
+    }
+
+    const key = [
+      sel.product.id,
+      sel.variantId ?? '',
+      [...sel.modifierOptionIds].sort().join(','),
+      sel.notes,
+    ].join('|');
+
+    setDraftLines((prev) => {
+      const idx = prev.findIndex(
+        (l) =>
+          [
+            l.productId,
+            l.variantId ?? '',
+            [...l.modifierOptionIds].sort().join(','),
+            l.notes,
+          ].join('|') === key,
+      );
+      if (idx >= 0) {
+        const copy = [...prev];
+        copy[idx] = { ...copy[idx], quantity: copy[idx].quantity + sel.quantity };
+        return copy;
+      }
+      return [
+        ...prev,
+        {
+          localId: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          productId: sel.product.id,
+          productName: sel.product.name,
+          variantId: sel.variantId,
+          variantName: sel.variantName,
+          modifierOptionIds: sel.modifierOptionIds,
+          modifierNames: sel.modifierNames,
+          unitPrice: sel.unitPrice,
+          quantity: sel.quantity,
+          notes: sel.notes,
+        },
+      ];
+    });
+  };
+
+  const vatPercent = loadedOrder?.vat_percent ?? store?.vat_percent ?? 0;
+  const isEditingServerOrder = Boolean(activeOrderId && loadedOrder?.status === 'open');
+
+  const subtotal = isEditingServerOrder
+    ? (loadedOrder?.subtotal ?? 0)
+    : draftLines.reduce((sum, l) => sum + l.unitPrice * l.quantity, 0);
+
+  const itemCount = isEditingServerOrder
+    ? (loadedOrder?.items.reduce((s, i) => s + i.quantity, 0) ?? 0)
+    : draftLines.reduce((s, l) => s + l.quantity, 0);
+
+  const { discountAmount, vatAmount, totalAmount } = computeTotals(
+    subtotal,
+    discountType,
+    discountValue,
+    vatPercent,
+  );
+
+  const canCheckout = itemCount > 0;
+  const invoiceLabel = loadedOrder?.invoice_number ?? 'HD-MOI';
+
+  const handleOpenPayment = () => {
+    setPaymentError(null);
+    setFeedback(null);
+    if (!canCheckout) return;
+    setPaymentModalOpen(true);
+  };
+
+  return (
+    <div className="space-y-4">
+      {feedback && (
+        <div
+          className={`flex items-center justify-between gap-3 rounded-2xl px-4 py-3 text-sm font-medium ${
+            feedback.kind === 'success'
+              ? 'border border-emerald-200 bg-emerald-50 text-emerald-800'
+              : 'border border-rose-200 bg-rose-50 text-rose-800'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            {feedback.kind === 'success' ? (
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+            ) : (
+              <AlertCircle className="h-4 w-4 shrink-0" />
+            )}
+            {feedback.text}
+          </span>
+          <button type="button" onClick={() => setFeedback(null)}>
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
+        {/* LEFT: Menu Catalog */}
+        <div className="space-y-4 xl:col-span-7 2xl:col-span-8">
+          {/* Search + Categories */}
+          <div className="rounded-2xl border border-cream-200 bg-white p-4 shadow-xs">
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-espresso-400" />
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Tìm nhanh món uống, mã SKU (VD: Cà phê sữa, CF02, Trà đào)…"
+                className="w-full rounded-xl border border-cream-200 bg-cream-50/70 py-2.5 pr-9 pl-10 text-sm text-espresso-900 outline-none transition focus:border-roast-500 focus:bg-white"
+              />
+              {searchTerm && (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm('')}
+                  className="absolute top-1/2 right-3 -translate-y-1/2 text-espresso-400 hover:text-espresso-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+
+            <div className="mt-3 flex gap-2 overflow-x-auto pb-1">
+              <button
+                type="button"
+                onClick={() => setSelectedCategoryId('all')}
+                className={`shrink-0 rounded-xl px-4 py-2 text-xs font-bold transition ${
+                  selectedCategoryId === 'all'
+                    ? 'bg-espresso-900 text-cream-50 shadow-xs'
+                    : 'bg-cream-100 text-espresso-700 hover:bg-cream-200'
+                }`}
+              >
+                Tất cả ({menu?.products.length ?? 0})
+              </button>
+              {menu?.categories.map((cat) => {
+                const count = menu.products.filter((p) => p.category_id === cat.id).length;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setSelectedCategoryId(cat.id)}
+                    className={`shrink-0 rounded-xl px-4 py-2 text-xs font-bold transition ${
+                      selectedCategoryId === cat.id
+                        ? 'bg-roast-600 text-white shadow-xs'
+                        : 'bg-cream-100 text-espresso-700 hover:bg-cream-200'
+                    }`}
+                  >
+                    {cat.name} ({count})
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Product Grid */}
+          {menuLoading ? (
+            <div className="flex items-center justify-center rounded-2xl border border-cream-200 bg-white py-20 text-sm text-espresso-500">
+              <Loader2 className="mr-2 h-5 w-5 animate-spin text-roast-600" />
+              Đang tải thực đơn…
+            </div>
+          ) : filteredProducts.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-cream-300 bg-white py-16 text-center text-sm text-espresso-500">
+              Không tìm thấy món phù hợp.
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+              {filteredProducts.map((p) => {
+                const isOut = p.status === 'out_of_stock';
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    disabled={isOut}
+                    onClick={() => setSelectedProduct(p)}
+                    className={`group flex flex-col justify-between rounded-2xl border p-3.5 text-left transition active:scale-[0.98] ${
+                      isOut
+                        ? 'border-cream-200 bg-cream-100/70 opacity-65'
+                        : 'border-cream-200 bg-white shadow-xs hover:border-roast-400 hover:shadow-md'
+                    }`}
+                  >
+                    <div>
+                      <div className="mb-2.5 flex items-center justify-between gap-2">
+                        <div
+                          className={`flex h-10 w-10 items-center justify-center rounded-xl ${
+                            isOut
+                              ? 'bg-cream-200 text-espresso-400'
+                              : 'bg-roast-50 text-roast-600 group-hover:bg-roast-600 group-hover:text-white'
+                          } transition`}
+                        >
+                          <Coffee className="h-5 w-5" />
+                        </div>
+                        {isOut ? (
+                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                            Tạm hết
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-semibold text-espresso-400">
+                            {p.sku}
+                          </span>
+                        )}
+                      </div>
+                      <p className="line-clamp-2 text-sm font-bold leading-snug text-espresso-950">
+                        {p.name}
+                      </p>
+                      <p className="mt-0.5 truncate text-[11px] text-espresso-500">
+                        {p.category_name}
+                        {p.variants.length > 0 ? ` · ${p.variants.length} size` : ''}
+                      </p>
+                    </div>
+
+                    <div className="mt-3 flex items-center justify-between border-t border-cream-100 pt-2">
+                      <span className="text-sm font-extrabold text-roast-700 tabular-nums">
+                        {formatVnd(p.base_price)}
+                      </span>
+                      {!isOut && (
+                        <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-cream-100 text-espresso-700 group-hover:bg-espresso-900 group-hover:text-cream-50">
+                          <Plus className="h-3.5 w-3.5" />
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* RIGHT: Cart Panel */}
+        <div className="xl:col-span-5 2xl:col-span-4">
+          <div className="sticky top-20 flex flex-col overflow-hidden rounded-3xl border border-cream-200 bg-white shadow-sm">
+            {/* Cart Header */}
+            <div className="flex items-center justify-between border-b border-cream-200 bg-espresso-900 px-5 py-3.5 text-cream-50">
+              <div className="flex items-center gap-2.5">
+                <ShoppingBag className="h-5 w-5 text-roast-400" />
+                <div>
+                  <p className="text-sm font-bold">
+                    {isEditingServerOrder
+                      ? loadedOrder?.invoice_number
+                      : 'Đơn hàng mới'}
+                  </p>
+                  <p className="text-[11px] text-espresso-300">
+                    {itemCount} món · {CHANNEL_META[channel].label}
+                    {loadedOrder?.table_name ? ` · ${loadedOrder.table_name}` : ''}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {isEditingServerOrder && (
+                  <button
+                    type="button"
+                    onClick={() => void refetchLoadedOrder()}
+                    className="rounded-lg bg-espresso-800 p-1.5 text-espresso-200 hover:bg-espresso-700"
+                    title="Tải lại đơn"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                {(activeOrderId || draftLines.length > 0) && (
+                  <button
+                    type="button"
+                    onClick={resetCart}
+                    className="rounded-lg bg-espresso-800 px-2.5 py-1.5 text-[11px] font-semibold text-cream-100 hover:bg-espresso-700"
+                  >
+                    Đơn mới
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Channel & Table Selector */}
+            <div className="space-y-3 border-b border-cream-200 bg-cream-50/70 p-4">
+              <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-cream-200/70 p-1">
+                {(['dine_in', 'take_away', 'delivery'] as OrderChannel[]).map((ch) => (
+                  <button
+                    key={ch}
+                    type="button"
+                    onClick={() => {
+                      setChannel(ch);
+                      if (ch !== 'dine_in') setTableId('');
+                    }}
+                    className={`rounded-lg py-2 text-xs font-bold transition ${
+                      channel === ch
+                        ? 'bg-white text-espresso-950 shadow-xs'
+                        : 'text-espresso-600 hover:text-espresso-900'
+                    }`}
+                  >
+                    {CHANNEL_META[ch].label}
+                  </button>
+                ))}
+              </div>
+
+              {channel === 'dine_in' && (
+                <select
+                  value={tableId}
+                  onChange={(e) => {
+                    const nextTid = e.target.value;
+                    setTableId(nextTid);
+                    if (!activeOrderId) {
+                      const found = tables.find((t) => t.id === nextTid);
+                      if (found?.active_order_id) {
+                        setActiveOrderId(found.active_order_id);
+                      }
+                    }
+                  }}
+                  className="w-full rounded-xl border border-cream-300 bg-white px-3 py-2 text-xs font-semibold text-espresso-900 outline-none focus:border-roast-500"
+                >
+                  <option value="">-- Chọn bàn phục vụ --</option>
+                  {tables.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.zone_name} · {t.name} ({t.capacity} ghế)
+                      {t.status === 'occupied' ? ' — Đang phục vụ' : ''}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {channel === 'delivery' && (
+                <select
+                  value={deliverySource}
+                  onChange={(e) => setDeliverySource(e.target.value)}
+                  className="w-full rounded-xl border border-cream-300 bg-white px-3 py-2 text-xs font-semibold text-espresso-900 outline-none focus:border-roast-500"
+                >
+                  {DELIVERY_SOURCES.map((src) => (
+                    <option key={src} value={src}>
+                      Nguồn giao: {src}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            {/* Items List */}
+            <div className="max-h-[340px] min-h-[160px] flex-1 space-y-2 overflow-y-auto p-4">
+              {isEditingServerOrder ? (
+                loadedOrder!.items.length === 0 ? (
+                  <p className="py-10 text-center text-xs text-espresso-400">
+                    Đơn chưa có món. Chạm vào món bên trái để thêm.
+                  </p>
+                ) : (
+                  loadedOrder!.items.map((item) => (
+                    <div
+                      key={item.id}
+                      className="rounded-2xl border border-cream-200 bg-cream-50/40 p-3"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-espresso-950">
+                            {item.product_name_snapshot}
+                            {item.variant_name_snapshot
+                              ? ` (${item.variant_name_snapshot})`
+                              : ''}
+                          </p>
+                          {item.modifiers.length > 0 && (
+                            <p className="mt-0.5 text-[11px] text-espresso-500">
+                              + {item.modifiers.map((m) => m.option_name_snapshot).join(', ')}
+                            </p>
+                          )}
+                          {item.notes && (
+                            <p className="mt-0.5 text-[11px] italic text-roast-700">
+                              {item.notes}
+                            </p>
+                          )}
+                        </div>
+                        <span className="shrink-0 text-xs font-bold text-espresso-900 tabular-nums">
+                          {formatVnd(item.line_total)}
+                        </span>
+                      </div>
+
+                      <div className="mt-2 flex items-center justify-between">
+                        <span className="text-[11px] text-espresso-500 tabular-nums">
+                          {formatVnd(item.unit_price)} / món
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (item.quantity <= 1) {
+                                deleteItemMutation.mutate({
+                                  orderId: loadedOrder!.id,
+                                  itemId: item.id,
+                                });
+                              } else {
+                                updateItemMutation.mutate({
+                                  orderId: loadedOrder!.id,
+                                  itemId: item.id,
+                                  quantity: item.quantity - 1,
+                                });
+                              }
+                            }}
+                            className="flex h-7 w-7 items-center justify-center rounded-lg border border-cream-300 bg-white text-espresso-800 hover:bg-cream-100"
+                          >
+                            <Minus className="h-3 w-3" />
+                          </button>
+                          <span className="w-6 text-center text-xs font-bold tabular-nums">
+                            {item.quantity}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateItemMutation.mutate({
+                                orderId: loadedOrder!.id,
+                                itemId: item.id,
+                                quantity: item.quantity + 1,
+                              })
+                            }
+                            className="flex h-7 w-7 items-center justify-center rounded-lg border border-cream-300 bg-white text-espresso-800 hover:bg-cream-100"
+                          >
+                            <Plus className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              deleteItemMutation.mutate({
+                                orderId: loadedOrder!.id,
+                                itemId: item.id,
+                              })
+                            }
+                            className="ml-1 flex h-7 w-7 items-center justify-center rounded-lg text-rose-500 hover:bg-rose-50"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))
+                )
+              ) : draftLines.length === 0 ? (
+                <div className="flex flex-col items-center justify-center py-10 text-center text-xs text-espresso-400">
+                  <ShoppingBag className="mb-2 h-8 w-8 opacity-40" />
+                  Chạm vào món bên trái để thêm vào giỏ hàng
+                </div>
+              ) : (
+                draftLines.map((line) => (
+                  <div
+                    key={line.localId}
+                    className="rounded-2xl border border-cream-200 bg-cream-50/40 p-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-espresso-950">
+                          {line.productName}
+                          {line.variantName ? ` (${line.variantName})` : ''}
+                        </p>
+                        {line.modifierNames.length > 0 && (
+                          <p className="mt-0.5 text-[11px] text-espresso-500">
+                            + {line.modifierNames.join(', ')}
+                          </p>
+                        )}
+                        {line.notes && (
+                          <p className="mt-0.5 text-[11px] italic text-roast-700">
+                            {line.notes}
+                          </p>
+                        )}
+                      </div>
+                      <span className="shrink-0 text-xs font-bold text-espresso-900 tabular-nums">
+                        {formatVnd(line.unitPrice * line.quantity)}
+                      </span>
+                    </div>
+
+                    <div className="mt-2 flex items-center justify-between">
+                      <span className="text-[11px] text-espresso-500 tabular-nums">
+                        {formatVnd(line.unitPrice)} / món
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDraftLines((prev) =>
+                              prev
+                                .map((l) =>
+                                  l.localId === line.localId
+                                    ? { ...l, quantity: l.quantity - 1 }
+                                    : l,
+                                )
+                                .filter((l) => l.quantity > 0),
+                            )
+                          }
+                          className="flex h-7 w-7 items-center justify-center rounded-lg border border-cream-300 bg-white text-espresso-800 hover:bg-cream-100"
+                        >
+                          <Minus className="h-3 w-3" />
+                        </button>
+                        <span className="w-6 text-center text-xs font-bold tabular-nums">
+                          {line.quantity}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDraftLines((prev) =>
+                              prev.map((l) =>
+                                l.localId === line.localId
+                                  ? { ...l, quantity: l.quantity + 1 }
+                                  : l,
+                              ),
+                            )
+                          }
+                          className="flex h-7 w-7 items-center justify-center rounded-lg border border-cream-300 bg-white text-espresso-800 hover:bg-cream-100"
+                        >
+                          <Plus className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDraftLines((prev) =>
+                              prev.filter((l) => l.localId !== line.localId),
+                            )
+                          }
+                          className="ml-1 flex h-7 w-7 items-center justify-center rounded-lg text-rose-500 hover:bg-rose-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Discount + Notes + Totals */}
+            <div className="space-y-3 border-t border-cream-200 bg-cream-50/50 p-4">
+              <div className="grid grid-cols-12 gap-2">
+                <select
+                  value={discountType}
+                  onChange={(e) => {
+                    const next = e.target.value as DiscountType;
+                    setDiscountType(next);
+                    if (next === 'none') setDiscountValue(0);
+                  }}
+                  className="col-span-5 rounded-xl border border-cream-300 bg-white px-2.5 py-2 text-xs font-semibold text-espresso-900 outline-none"
+                >
+                  <option value="none">Không giảm</option>
+                  <option value="percent">Giảm (%)</option>
+                  <option value="fixed">Giảm (VNĐ)</option>
+                </select>
+                <input
+                  type="number"
+                  min={0}
+                  max={discountType === 'percent' ? 100 : undefined}
+                  disabled={discountType === 'none'}
+                  value={discountType === 'none' ? '' : discountValue}
+                  onChange={(e) => setDiscountValue(Math.max(0, Number(e.target.value) || 0))}
+                  placeholder={discountType === 'percent' ? '0–100%' : 'Số tiền'}
+                  className="col-span-7 rounded-xl border border-cream-300 bg-white px-3 py-2 text-xs font-bold text-espresso-900 tabular-nums outline-none disabled:bg-cream-100"
+                />
+              </div>
+
+              <input
+                type="text"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="Ghi chú đơn hàng…"
+                className="w-full rounded-xl border border-cream-300 bg-white px-3 py-2 text-xs text-espresso-900 outline-none focus:border-roast-500"
+              />
+
+              <div className="space-y-1 text-xs tabular-nums">
+                <div className="flex justify-between text-espresso-600">
+                  <span>Tạm tính</span>
+                  <span>{formatVnd(subtotal)}</span>
+                </div>
+                {discountAmount > 0 && (
+                  <div className="flex justify-between text-emerald-700">
+                    <span>Giảm giá</span>
+                    <span>-{formatVnd(discountAmount)}</span>
+                  </div>
+                )}
+                {vatPercent > 0 && (
+                  <div className="flex justify-between text-espresso-600">
+                    <span>VAT ({vatPercent}%)</span>
+                    <span>{formatVnd(vatAmount)}</span>
+                  </div>
+                )}
+                <div className="flex justify-between border-t border-cream-200 pt-2 text-base font-extrabold text-espresso-950">
+                  <span>Tổng cộng</span>
+                  <span className="text-roast-700">{formatVnd(totalAmount)}</span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={!canCheckout || saveDraftMutation.isPending}
+                  onClick={() => saveDraftMutation.mutate()}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-espresso-900 bg-white px-3 py-3.5 text-xs font-bold text-espresso-900 transition hover:bg-cream-100 disabled:opacity-50"
+                >
+                  {saveDraftMutation.isPending ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Save className="h-4 w-4" />
+                  )}
+                  {isEditingServerOrder ? 'Cập nhật đơn' : 'Lưu tạm'}
+                </button>
+                <button
+                  type="button"
+                  disabled={!canCheckout}
+                  onClick={handleOpenPayment}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-roast-600 px-3 py-3.5 text-xs font-bold text-white shadow-md shadow-roast-900/15 transition hover:bg-roast-700 disabled:opacity-50"
+                >
+                  <CreditCard className="h-4 w-4" />
+                  Thanh toán
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Item Modifier Modal */}
+      <PosItemModal
+        product={selectedProduct}
+        modifierGroups={menu?.modifier_groups ?? []}
+        onClose={() => setSelectedProduct(null)}
+        onConfirm={handleAddConfiguredItem}
+      />
+
+      {/* Payment Modal */}
+      {store && (
+        <PaymentModal
+          open={paymentModalOpen}
+          totalAmount={totalAmount}
+          invoiceLabel={invoiceLabel}
+          store={store}
+          submitting={payMutation.isPending}
+          error={paymentError}
+          onClose={() => setPaymentModalOpen(false)}
+          onSubmit={(payments) => payMutation.mutate(payments)}
+        />
+      )}
+
+      {/* Completed Order Receipt Modal */}
+      {completedOrder && store && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+          <div className="flex max-h-[92vh] w-full max-w-md flex-col overflow-hidden rounded-3xl bg-cream-50 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-cream-200 bg-emerald-700 px-5 py-3.5 text-white">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="h-5 w-5" />
+                <div>
+                  <p className="text-sm font-bold">Thanh toán thành công!</p>
+                  <p className="text-[11px] text-emerald-100">
+                    {completedOrder.invoice_number} · {formatVnd(completedOrder.total_amount)}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCompletedOrder(null)}
+                className="rounded-lg p-1.5 hover:bg-emerald-600"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5">
+              <ThermalReceipt
+                order={completedOrder}
+                store={store}
+                paperWidth={receiptWidth}
+                onChangePaperWidth={setReceiptWidth}
+              />
+            </div>
+
+            <div className="border-t border-cream-200 bg-white px-5 py-3">
+              <button
+                type="button"
+                onClick={() => setCompletedOrder(null)}
+                className="w-full rounded-xl bg-espresso-900 py-2.5 text-sm font-bold text-cream-50 hover:bg-espresso-800"
+              >
+                Hoàn tất &amp; Bán đơn tiếp
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

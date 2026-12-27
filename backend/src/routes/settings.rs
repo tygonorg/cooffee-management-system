@@ -5,7 +5,8 @@ use crate::{
     auth::AuthUser,
     error::AppResult,
     models::{
-        NewAuditLog, OverviewResponse, StoreSettings, UpdateStoreSettingsRequest, UserRole,
+        NewAuditLog, OverviewResponse, SalesSummaryResponse, StoreSettings,
+        UpdateStoreSettingsRequest, UserRole,
     },
     routes::AppState,
 };
@@ -70,6 +71,22 @@ pub async fn overview(
             (None, None, None, None)
         };
 
+    // Phase 1 operational metrics (backward-compatible additions)
+    let (open_tables_count, _) = state.db.count_open_tables().await?;
+    let active_products_count = state.db.count_active_products().await?;
+    let (today_revenue, paid_orders_today, average_order_value, current_cash_balance) =
+        if auth.role().is_management() {
+            let summary = state.db.get_sales_summary(&store.timezone).await?;
+            (
+                Some(summary.today_revenue),
+                Some(summary.paid_orders_count),
+                Some(summary.average_order_value),
+                Some(summary.current_cash_balance),
+            )
+        } else {
+            (None, None, None, None)
+        };
+
     Ok(Json(OverviewResponse {
         current_user: auth.user,
         store,
@@ -80,5 +97,23 @@ pub async fn overview(
         pin_enabled_users,
         recent_audit_count,
         vietqr_configured,
+        today_revenue,
+        paid_orders_today,
+        average_order_value,
+        open_tables_count: Some(open_tables_count),
+        active_products_count: Some(active_products_count),
+        current_cash_balance,
     }))
+}
+
+pub async fn sales_summary(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> AppResult<Json<SalesSummaryResponse>> {
+    auth.require_roles(&[UserRole::Admin, UserRole::Manager, UserRole::Cashier])?;
+    let summary = state
+        .db
+        .get_sales_summary(&state.config.store_timezone)
+        .await?;
+    Ok(Json(summary))
 }

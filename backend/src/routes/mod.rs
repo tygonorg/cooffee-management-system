@@ -1,13 +1,17 @@
 pub mod audit;
 pub mod auth;
+pub mod cash_ledger;
 pub mod health;
+pub mod menu;
+pub mod orders;
 pub mod settings;
+pub mod tables;
 pub mod users;
 
 use axum::{
     Router,
     http::{HeaderValue, Method, header},
-    routing::{get, patch, post},
+    routing::{get, patch, post, put},
 };
 use tower_http::{
     cors::{Any, CorsLayer},
@@ -32,14 +36,12 @@ pub fn create_router(db: DbPool, config: Config) -> Router {
         .route("/auth/pin-login", post(auth::pin_login))
         .route("/auth/me", get(auth::me))
         .route("/dashboard/overview", get(settings::overview))
+        .route("/dashboard/sales-summary", get(settings::sales_summary))
         .route(
             "/settings",
             get(settings::get_settings).put(settings::update_settings),
         )
-        .route(
-            "/users",
-            get(users::list_users).post(users::create_user),
-        )
+        .route("/users", get(users::list_users).post(users::create_user))
         .route(
             "/users/{id}",
             get(users::get_user)
@@ -49,7 +51,87 @@ pub fn create_router(db: DbPool, config: Config) -> Router {
         .route("/users/{id}/status", patch(users::update_user_status))
         .route("/users/{id}/password", post(users::reset_password))
         .route("/users/{id}/pin", post(users::reset_pin))
-        .route("/audit-logs", get(audit::list_audit_logs));
+        .route("/audit-logs", get(audit::list_audit_logs))
+        // Phase 1: Menu & Modifiers
+        .route("/menu/pos", get(menu::get_pos_menu))
+        .route(
+            "/categories",
+            get(menu::list_categories).post(menu::create_category),
+        )
+        .route(
+            "/categories/{id}",
+            put(menu::update_category)
+                .patch(menu::update_category)
+                .delete(menu::delete_category),
+        )
+        .route(
+            "/products",
+            get(menu::list_products).post(menu::create_product),
+        )
+        .route(
+            "/products/{id}",
+            get(menu::get_product)
+                .put(menu::update_product)
+                .patch(menu::update_product),
+        )
+        .route("/products/{id}/status", patch(menu::update_product_status))
+        .route(
+            "/modifier-groups",
+            get(menu::list_modifier_groups).post(menu::create_modifier_group),
+        )
+        .route(
+            "/modifier-groups/{id}",
+            put(menu::update_modifier_group)
+                .patch(menu::update_modifier_group)
+                .delete(menu::delete_modifier_group),
+        )
+        // Phase 1: Zones & Tables
+        .route(
+            "/zones",
+            get(tables::list_zones).post(tables::create_zone),
+        )
+        .route(
+            "/zones/{id}",
+            put(tables::update_zone)
+                .patch(tables::update_zone)
+                .delete(tables::delete_zone),
+        )
+        .route(
+            "/tables",
+            get(tables::list_tables).post(tables::create_table),
+        )
+        .route(
+            "/tables/{id}",
+            get(tables::get_table)
+                .put(tables::update_table)
+                .patch(tables::update_table),
+        )
+        .route("/tables/{id}/status", patch(tables::update_table_status))
+        .route("/tables/{id}/transfer", post(tables::transfer_table))
+        .route("/tables/{id}/merge", post(tables::merge_tables))
+        // Phase 1: Orders, POS & Cash Ledger
+        .route(
+            "/orders",
+            get(orders::list_orders).post(orders::create_order),
+        )
+        .route(
+            "/orders/{id}",
+            get(orders::get_order)
+                .put(orders::update_order)
+                .patch(orders::update_order),
+        )
+        .route("/orders/{id}/items", post(orders::add_order_items))
+        .route(
+            "/orders/{id}/items/{item_id}",
+            put(orders::update_order_item)
+                .patch(orders::update_order_item)
+                .delete(orders::delete_order_item),
+        )
+        .route("/orders/{id}/split", post(orders::split_order))
+        .route("/orders/{id}/pay", post(orders::pay_order))
+        .route("/orders/{id}/cancel", post(orders::cancel_order))
+        .route("/orders/{id}/refund", post(orders::refund_order))
+        .route("/cash-ledger", get(cash_ledger::list_cash_ledger));
 
     Router::new()
         .nest("/api", api_routes)

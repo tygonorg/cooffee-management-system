@@ -711,3 +711,498 @@ async fn vietnamese_case_insensitive_search_works_for_users_and_audit_logs() {
     assert_eq!(empty["total_pages"], 1);
     assert_eq!(empty["items"].as_array().unwrap().len(), 0);
 }
+
+// ======================================================================
+// Phase 1 Integration Tests: Menu, Tables, POS, Split Pay, Cash Ledger,
+// Refund reversal, and Dashboard Sales Summary
+// ======================================================================
+
+#[tokio::test]
+async fn phase1_menu_crud_rbac_and_vietnamese_search_work() {
+    let (app, _) = setup_app().await;
+    let admin_token = login_with_password(&app, "admin", "admin123").await;
+    let cashier_token = login_with_password(&app, "cashier", "cashier123").await;
+    let barista_token = login_with_password(&app, "barista", "barista123").await;
+
+    // Seeded POS menu has 5 categories, 15 products, 3 modifier groups
+    let (status, menu) = send_json(&app, Method::GET, "/api/menu/pos", Some(&cashier_token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(menu["categories"].as_array().unwrap().len(), 5);
+    assert_eq!(menu["products"].as_array().unwrap().len(), 15);
+    assert_eq!(menu["modifier_groups"].as_array().unwrap().len(), 3);
+
+    // Unicode Vietnamese case-insensitive product search
+    let (status, found) = send_json(
+        &app,
+        Method::GET,
+        "/api/products?search=%C4%90%C3%80O",
+        Some(&cashier_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let items = found.as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["sku"], "TR01");
+
+    let cat_id = menu["categories"][0]["id"].as_str().unwrap().to_string();
+
+    // Cashier cannot create category/product
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/categories",
+        Some(&cashier_token),
+        Some(json!({ "name": "Test Fail" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Admin creates a product with duplicate SKU -> 409
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/products",
+        Some(&admin_token),
+        Some(json!({
+            "category_id": cat_id,
+            "sku": "cf01",
+            "name": "Trùng SKU",
+            "base_price": 30000
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Admin creates a new product with variants
+    let (status, created) = send_json(
+        &app,
+        Method::POST,
+        "/api/products",
+        Some(&admin_token),
+        Some(json!({
+            "category_id": cat_id,
+            "sku": "cf99",
+            "name": "Cà phê trứng đặc biệt",
+            "base_price": 45000,
+            "variants": [
+                { "name": "Size M", "price_adjustment": 0, "is_default": true },
+                { "name": "Size L", "price_adjustment": 10000 }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let prod_id = created["id"].as_str().unwrap().to_string();
+    assert_eq!(created["sku"], "CF99");
+    assert_eq!(created["variants"].as_array().unwrap().len(), 2);
+
+    // Barista can toggle out_of_stock quickly, cashier cannot
+    let (status, _) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/products/{}/status", prod_id),
+        Some(&cashier_token),
+        Some(json!({ "status": "out_of_stock" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, toggled) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/products/{}/status", prod_id),
+        Some(&barista_token),
+        Some(json!({ "status": "out_of_stock" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(toggled["status"], "out_of_stock");
+
+    // Cannot order out_of_stock product
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/orders",
+        Some(&cashier_token),
+        Some(json!({
+            "channel": "take_away",
+            "items": [{ "product_id": prod_id, "quantity": 1 }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn phase1_tables_transfer_merge_and_split_order_work() {
+    let (app, _) = setup_app().await;
+    let cashier_token = login_with_password(&app, "cashier", "cashier123").await;
+
+    let (_, zones) = send_json(&app, Method::GET, "/api/zones", Some(&cashier_token), None).await;
+    assert_eq!(zones.as_array().unwrap().len(), 3);
+
+    let (_, tables) = send_json(&app, Method::GET, "/api/tables", Some(&cashier_token), None).await;
+    let tables_arr = tables.as_array().unwrap();
+    assert_eq!(tables_arr.len(), 12);
+
+    let t1 = tables_arr[0]["id"].as_str().unwrap().to_string();
+    let t2 = tables_arr[1]["id"].as_str().unwrap().to_string();
+    let t3 = tables_arr[2]["id"].as_str().unwrap().to_string();
+
+    let (_, menu) = send_json(&app, Method::GET, "/api/menu/pos", Some(&cashier_token), None).await;
+    let products = menu["products"].as_array().unwrap();
+    let p_milk = products.iter().find(|p| p["sku"] == "CF02").unwrap();
+    let p_milk_id = p_milk["id"].as_str().unwrap();
+    let p_tea = products.iter().find(|p| p["sku"] == "TR01").unwrap();
+    let p_tea_id = p_tea["id"].as_str().unwrap();
+
+    // Open order on table 1 with 2 milk coffee (35k each) + 1 peach tea (45k)
+    let (status, o1) = send_json(
+        &app,
+        Method::POST,
+        "/api/orders",
+        Some(&cashier_token),
+        Some(json!({
+            "channel": "dine_in",
+            "table_id": t1,
+            "items": [
+                { "product_id": p_milk_id, "quantity": 2 },
+                { "product_id": p_tea_id, "quantity": 1 }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{:?}", o1);
+    let o1_id = o1["id"].as_str().unwrap().to_string();
+    assert_eq!(o1["total_amount"], 115000);
+    let milk_item_id = o1["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["product_id"] == p_milk_id)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Table 1 is now occupied with active_order_id
+    let (_, t1_state) = send_json(&app, Method::GET, &format!("/api/tables/{}", t1), Some(&cashier_token), None).await;
+    assert_eq!(t1_state["status"], "occupied");
+    assert_eq!(t1_state["active_order_id"], o1_id);
+    assert_eq!(t1_state["current_total"], 115000);
+
+    // Split 1 milk coffee from o1 to table 2
+    let (status, split_res) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/orders/{}/split", o1_id),
+        Some(&cashier_token),
+        Some(json!({
+            "target_table_id": t2,
+            "items": [{ "order_item_id": milk_item_id, "quantity": 1 }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{:?}", split_res);
+    assert_eq!(split_res["source_order"]["total_amount"], 80000);
+    assert_eq!(split_res["new_order"]["total_amount"], 35000);
+    let o2_id = split_res["new_order"]["id"].as_str().unwrap().to_string();
+
+    // Transfer table 2 -> table 3
+    let (status, transfer_res) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/tables/{}/transfer", t2),
+        Some(&cashier_token),
+        Some(json!({ "target_table_id": t3 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{:?}", transfer_res);
+    let (_, t2_after) = send_json(&app, Method::GET, &format!("/api/tables/{}", t2), Some(&cashier_token), None).await;
+    let (_, t3_after) = send_json(&app, Method::GET, &format!("/api/tables/{}", t3), Some(&cashier_token), None).await;
+    assert_eq!(t2_after["status"], "available");
+    assert_eq!(t3_after["status"], "occupied");
+    assert_eq!(t3_after["active_order_id"], o2_id);
+
+    // Merge table 3 back into table 1
+    let (status, merge_res) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/tables/{}/merge", t3),
+        Some(&cashier_token),
+        Some(json!({ "target_table_id": t1 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{:?}", merge_res);
+    assert_eq!(merge_res["order"]["total_amount"], 115000);
+
+    let (_, t3_final) = send_json(&app, Method::GET, &format!("/api/tables/{}", t3), Some(&cashier_token), None).await;
+    assert_eq!(t3_final["status"], "available");
+}
+
+#[tokio::test]
+async fn phase1_pos_split_payment_cash_ledger_refund_and_dashboard_work() {
+    let (app, _) = setup_app().await;
+    let admin_token = login_with_password(&app, "admin", "admin123").await;
+    let cashier_token = login_with_password(&app, "cashier", "cashier123").await;
+    let barista_token = login_with_password(&app, "barista", "barista123").await;
+
+    // Enable VAT 10% to verify integer rounding math
+    let (status, _) = send_json(
+        &app,
+        Method::PUT,
+        "/api/settings",
+        Some(&admin_token),
+        Some(json!({
+            "store_name": "Cà Phê Mộc — Test",
+            "address": "123 Nguyễn Huệ",
+            "phone": "0901234567",
+            "bank_bin": "970422",
+            "bank_account_no": "0901234567",
+            "bank_account_name": "NGUYEN MINH QUAN",
+            "vat_percent": 10,
+            "receipt_paper_width": "80mm",
+            "receipt_footer": "Cảm ơn!",
+            "timezone": "Asia/Ho_Chi_Minh"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, menu) = send_json(&app, Method::GET, "/api/menu/pos", Some(&cashier_token), None).await;
+    let products = menu["products"].as_array().unwrap();
+    let cf02 = products.iter().find(|p| p["sku"] == "CF02").unwrap();
+    let cf02_id = cf02["id"].as_str().unwrap();
+    let size_l_id = cf02["variants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["name"] == "Size L")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let topping_group = menu["modifier_groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["name"] == "Topping")
+        .unwrap();
+    let cheese_id = topping_group["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["name"] == "Kem cheese")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+
+    // Order 1 (take_away, instant pay cash): 2x (35k + 12k + 12k) = 118,000 subtotal
+    // discount fixed 18,000 -> 100,000 -> VAT 10% = 10,000 -> total 110,000
+    // Reject mismatched payment amount
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/orders",
+        Some(&cashier_token),
+        Some(json!({
+            "channel": "take_away",
+            "discount_type": "fixed",
+            "discount_value": 18000,
+            "items": [{
+                "product_id": cf02_id,
+                "variant_id": size_l_id,
+                "modifier_option_ids": [cheese_id],
+                "quantity": 2
+            }],
+            "payments": [{ "method": "cash", "amount": 100000, "cash_received": 100000 }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Reject insufficient cash_received
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/orders",
+        Some(&cashier_token),
+        Some(json!({
+            "channel": "take_away",
+            "discount_type": "fixed",
+            "discount_value": 18000,
+            "items": [{
+                "product_id": cf02_id,
+                "variant_id": size_l_id,
+                "modifier_option_ids": [cheese_id],
+                "quantity": 2
+            }],
+            "payments": [{ "method": "cash", "amount": 110000, "cash_received": 100000 }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Pay Order 1 with 200,000 cash -> change 90,000, running balance 110,000
+    let (status, o1) = send_json(
+        &app,
+        Method::POST,
+        "/api/orders",
+        Some(&cashier_token),
+        Some(json!({
+            "channel": "take_away",
+            "discount_type": "fixed",
+            "discount_value": 18000,
+            "items": [{
+                "product_id": cf02_id,
+                "variant_id": size_l_id,
+                "modifier_option_ids": [cheese_id],
+                "quantity": 2
+            }],
+            "payments": [{ "method": "cash", "amount": 110000, "cash_received": 200000 }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{:?}", o1);
+    let inv1 = o1["invoice_number"].as_str().unwrap().to_string();
+    assert!(inv1.starts_with("HD-") && inv1.ends_with("-0001"), "unexpected invoice: {}", inv1);
+    assert_eq!(o1["subtotal"], 118000);
+    assert_eq!(o1["discount_amount"], 18000);
+    assert_eq!(o1["vat_amount"], 10000);
+    assert_eq!(o1["total_amount"], 110000);
+    assert_eq!(o1["payments"][0]["change_given"], 90000);
+    assert_eq!(o1["cash_ledger_entries"][0]["running_balance"], 110000);
+
+    // Order 2 (dine_in draft -> split payment: 60k cash + 28k bank_transfer)
+    // 1x Trà đào cam sả (45k) + 1x Croissant (35k) = 80,000 -> VAT 10% = 8,000 -> total 88,000
+    let (_, tables) = send_json(&app, Method::GET, "/api/tables", Some(&cashier_token), None).await;
+    let table_id = tables[0]["id"].as_str().unwrap().to_string();
+    let tr01_id = products.iter().find(|p| p["sku"] == "TR01").unwrap()["id"].as_str().unwrap();
+    let bk01_id = products.iter().find(|p| p["sku"] == "BK01").unwrap()["id"].as_str().unwrap();
+
+    let (status, o2) = send_json(
+        &app,
+        Method::POST,
+        "/api/orders",
+        Some(&cashier_token),
+        Some(json!({
+            "channel": "dine_in",
+            "table_id": table_id,
+            "items": [
+                { "product_id": tr01_id, "quantity": 1 },
+                { "product_id": bk01_id, "quantity": 1 }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let o2_id = o2["id"].as_str().unwrap().to_string();
+    let inv2 = o2["invoice_number"].as_str().unwrap().to_string();
+    assert!(inv2.ends_with("-0002"), "expected sequential 0002, got {}", inv2);
+    assert_eq!(o2["total_amount"], 88000);
+
+    let (status, paid_o2) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/orders/{}/pay", o2_id),
+        Some(&cashier_token),
+        Some(json!({
+            "payments": [
+                { "method": "cash", "amount": 60000, "cash_received": 100000 },
+                { "method": "bank_transfer", "amount": 28000, "reference_code": "VIETQR-TEST" }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{:?}", paid_o2);
+    assert_eq!(paid_o2["status"], "paid");
+    // Only cash leg enters cash_ledger: running balance = 110,000 + 60,000 = 170,000
+    assert_eq!(paid_o2["cash_ledger_entries"].as_array().unwrap().len(), 1);
+    assert_eq!(paid_o2["cash_ledger_entries"][0]["cash_due"], 60000);
+    assert_eq!(paid_o2["cash_ledger_entries"][0]["cash_received"], 100000);
+    assert_eq!(paid_o2["cash_ledger_entries"][0]["change_given"], 40000);
+    assert_eq!(paid_o2["cash_ledger_entries"][0]["running_balance"], 170000);
+
+    // Table automatically released after payment
+    let (_, table_after) = send_json(&app, Method::GET, &format!("/api/tables/{}", table_id), Some(&cashier_token), None).await;
+    assert_eq!(table_after["status"], "available");
+
+    // Cashier CANNOT refund a paid order (403)
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/orders/{}/refund", o2_id),
+        Some(&cashier_token),
+        Some(json!({ "reason": "Khách đổi ý" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Manager/Admin refunds Order 2 with mandatory reason -> reverses ONLY cash leg (-60,000 -> balance 110,000)
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/orders/{}/refund", o2_id),
+        Some(&admin_token),
+        Some(json!({ "reason": "   " })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, refunded) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/orders/{}/refund", o2_id),
+        Some(&admin_token),
+        Some(json!({ "reason": "Khách báo nhầm món" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{:?}", refunded);
+    assert_eq!(refunded["status"], "refunded");
+
+    // Barista cannot read cash ledger (403)
+    let (status, _) = send_json(&app, Method::GET, "/api/cash-ledger", Some(&barista_token), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Cash ledger summary reconciles accurately: +110,000 + 60,000 - 60,000 = 110,000
+    let (status, ledger) = send_json(&app, Method::GET, "/api/cash-ledger", Some(&cashier_token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ledger["total"], 3);
+    assert_eq!(ledger["total_cash_in"], 170000);
+    assert_eq!(ledger["total_cash_refund"], 60000);
+    assert_eq!(ledger["current_balance"], 110000);
+    assert_eq!(ledger["items"][0]["entry_type"], "refund_cash");
+    assert_eq!(ledger["items"][0]["net_cash_delta"], -60000);
+    assert_eq!(ledger["items"][0]["running_balance"], 110000);
+
+    // Sales summary counts only paid Order 1 (110,000), not refunded Order 2
+    let (status, summary) = send_json(&app, Method::GET, "/api/dashboard/sales-summary", Some(&admin_token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(summary["today_revenue"], 110000);
+    assert_eq!(summary["paid_orders_count"], 1);
+    assert_eq!(summary["average_order_value"], 110000);
+    assert_eq!(summary["current_cash_balance"], 110000);
+    assert_eq!(summary["revenue_last_7_days"].as_array().unwrap().len(), 7);
+    assert_eq!(summary["top_products"][0]["product_name"], "Cà phê sữa đá");
+
+    // Overview retains Phase 0 fields + adds Phase 1 metrics
+    let (status, overview) = send_json(&app, Method::GET, "/api/dashboard/overview", Some(&admin_token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(overview["total_users"], 4);
+    assert_eq!(overview["today_revenue"], 110000);
+    assert_eq!(overview["paid_orders_today"], 1);
+    assert_eq!(overview["active_products_count"], 15);
+    assert_eq!(overview["current_cash_balance"], 110000);
+
+    // Audit log captured order.refund
+    let (status, logs) = send_json(
+        &app,
+        Method::GET,
+        "/api/audit-logs?action=order.refund",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(logs["total"], 1);
+}

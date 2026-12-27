@@ -1,88 +1,53 @@
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
-  Users,
-  Settings,
-  ScrollText,
-  QrCode,
-  Printer,
-  Database,
-  ShieldCheck,
-  CheckCircle2,
-  ArrowRight,
-  Clock,
-  Loader2,
   AlertCircle,
+  ArrowRight,
+  CheckCircle2,
+  Coffee,
+  Grid2x2,
+  Loader2,
+  Receipt,
+  ShoppingCart,
+  TrendingUp,
+  Wallet,
 } from 'lucide-react';
 import {
-  BarChart,
   Bar,
+  BarChart,
+  Cell,
+  Pie,
+  PieChart,
+  ResponsiveContainer,
+  Tooltip,
   XAxis,
   YAxis,
-  Tooltip,
-  ResponsiveContainer,
-  Cell,
 } from 'recharts';
 import { api } from '../api/client';
 import { useAuth } from '../contexts/AuthContext';
 import {
+  PAYMENT_METHOD_META,
   ROLE_META,
-  findBankName,
-  formatDateTimeVN,
-  isManagementRole,
+  formatVnd,
   roleLabel,
 } from '../utils/format';
 
-const ROADMAP_PHASES = [
-  {
-    phase: 'P0',
-    name: 'Nền tảng & Auth',
-    progress: 100,
-    status: 'Hoàn thành',
-    summary: 'Auth JWT/PIN, RBAC 4 vai trò, cài đặt quán & audit logs.',
-  },
-  {
-    phase: 'P1',
-    name: 'POS & VietQR',
-    progress: 0,
-    status: 'Tiếp theo',
-    summary: 'Thực đơn, bàn, POS cảm ứng, VietQR động, in bill 80mm/58mm, cash_ledger.',
-  },
-  {
-    phase: 'P2',
-    name: 'KDS & Bàn giao ca',
-    progress: 0,
-    status: 'Kế hoạch',
-    summary: 'SSE realtime pha chế, kiểm đếm mệnh giá VNĐ & bàn giao ca 2 bên bằng PIN.',
-  },
-  {
-    phase: 'P3',
-    name: 'Kho WAC & NCC',
-    progress: 0,
-    status: 'Kế hoạch',
-    summary: 'Nguyên liệu, công thức BOM, giá vốn WAC snapshot & công nợ nhà cung cấp.',
-  },
-  {
-    phase: 'P4',
-    name: 'CRM & Khuyến mãi',
-    progress: 0,
-    status: 'Kế hoạch',
-    summary: 'Khách hàng theo SĐT, tích điểm, voucher & Happy Hour.',
-  },
-  {
-    phase: 'P5',
-    name: 'Sổ quỹ & P&L',
-    progress: 0,
-    status: 'Kế hoạch',
-    summary: 'Đa tài khoản quỹ, chi phí định/biến phí, báo cáo P&L & điểm hòa vốn.',
-  },
-];
-
 export function OverviewPage() {
   const { user } = useAuth();
+  const canViewSales = user
+    ? ['admin', 'manager', 'cashier'].includes(user.role)
+    : false;
+
   const { data, isLoading, isError, error } = useQuery({
     queryKey: ['overview'],
     queryFn: api.overview,
+  });
+
+  const { data: sales } = useQuery({
+    queryKey: ['sales-summary'],
+    queryFn: api.salesSummary,
+    enabled: canViewSales,
+    refetchInterval: 30_000,
   });
 
   if (isLoading) {
@@ -108,7 +73,17 @@ export function OverviewPage() {
     );
   }
 
-  const isMgmt = user ? isManagementRole(user.role) : false;
+  const revenueSeries = (sales?.revenue_last_7_days ?? []).map((p) => ({
+    ...p,
+    label: p.date.slice(5).split('-').reverse().join('/'),
+  }));
+
+  const paymentSeries = (sales?.payment_breakdown ?? []).map((p) => ({
+    name: PAYMENT_METHOD_META[p.method]?.label ?? p.method,
+    value: p.total_amount,
+    count: p.transaction_count,
+    color: PAYMENT_METHOD_META[p.method]?.color ?? '#b45309',
+  }));
 
   return (
     <div className="space-y-6">
@@ -119,7 +94,7 @@ export function OverviewPage() {
           <div>
             <span className="inline-flex items-center gap-1.5 rounded-full bg-roast-500/20 px-3 py-1 text-xs font-semibold text-roast-300 ring-1 ring-roast-400/30">
               <CheckCircle2 className="h-3.5 w-3.5" />
-              Phase 0 sẵn sàng
+              Phase 1 MVP đã hoạt động
             </span>
             <h2 className="mt-3 text-2xl font-bold tracking-tight sm:text-3xl">
               Xin chào, {data.current_user.full_name}
@@ -142,343 +117,329 @@ export function OverviewPage() {
         </div>
       </section>
 
-      {/* Stat Cards */}
-      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div className="rounded-2xl border border-cream-200 bg-white p-5 shadow-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-espresso-500">
-              Cơ sở dữ liệu
-            </span>
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-roast-50 text-roast-600">
-              <Database className="h-4 w-4" />
-            </div>
-          </div>
-          <p className="mt-3 text-2xl font-bold uppercase text-espresso-950">
-            {data.db_driver}
-          </p>
-          <p className="mt-1 text-xs text-espresso-500">
-            API v{data.version} · {data.store.timezone}
-          </p>
-        </div>
-
-        <div className="rounded-2xl border border-cream-200 bg-white p-5 shadow-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-espresso-500">
-              Thanh toán VietQR
-            </span>
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
-              <QrCode className="h-4 w-4" />
-            </div>
-          </div>
-          <p className="mt-3 text-2xl font-bold text-espresso-950">
-            {data.vietqr_configured ? 'Đã cấu hình' : 'Chưa thiết lập'}
-          </p>
-          <p className="mt-1 truncate text-xs text-espresso-500">
-            {data.vietqr_configured
-              ? findBankName(data.store.bank_bin)
-              : 'Admin cần thêm thông tin ngân hàng'}
-          </p>
-        </div>
-
-        <div className="rounded-2xl border border-cream-200 bg-white p-5 shadow-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-espresso-500">
-              In hóa đơn &amp; Thuế
-            </span>
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-50 text-sky-700">
-              <Printer className="h-4 w-4" />
-            </div>
-          </div>
-          <p className="mt-3 text-2xl font-bold text-espresso-950 tabular-nums">
-            {data.store.receipt_paper_width}
-          </p>
-          <p className="mt-1 text-xs text-espresso-500 tabular-nums">
-            VAT mặc định: {data.store.vat_percent}% · Tiền tệ: VNĐ (₫)
-          </p>
-        </div>
-
-        {isMgmt ? (
+      {/* KPI Cards */}
+      {canViewSales ? (
+        <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <div className="rounded-2xl border border-cream-200 bg-white p-5 shadow-xs">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-espresso-500">
-                Tài khoản nhân sự
+                Doanh thu hôm nay
               </span>
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-violet-50 text-violet-700">
-                <Users className="h-4 w-4" />
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-roast-50 text-roast-600">
+                <TrendingUp className="h-4 w-4" />
               </div>
             </div>
-            <p className="mt-3 text-2xl font-bold text-espresso-950 tabular-nums">
-              {data.active_users ?? 0}
+            <p className="mt-3 text-2xl font-extrabold text-espresso-950 tabular-nums">
+              {formatVnd(sales?.today_revenue ?? 0)}
+            </p>
+            <p className="mt-1 text-xs text-espresso-500 tabular-nums">
+              {sales?.paid_orders_count ?? 0} đơn đã thanh toán
+              {(sales?.open_orders_count ?? 0) > 0
+                ? ` · ${sales?.open_orders_count} đơn đang mở`
+                : ''}
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-cream-200 bg-white p-5 shadow-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-espresso-500">
+                Giá trị TB / đơn (AOV)
+              </span>
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
+                <Receipt className="h-4 w-4" />
+              </div>
+            </div>
+            <p className="mt-3 text-2xl font-extrabold text-espresso-950 tabular-nums">
+              {formatVnd(sales?.average_order_value ?? 0)}
+            </p>
+            <p className="mt-1 text-xs text-espresso-500">
+              Tính trên các hóa đơn đã thanh toán hôm nay
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-cream-200 bg-white p-5 shadow-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-espresso-500">
+                Bàn đang phục vụ
+              </span>
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-50 text-sky-700">
+                <Grid2x2 className="h-4 w-4" />
+              </div>
+            </div>
+            <p className="mt-3 text-2xl font-extrabold text-espresso-950 tabular-nums">
+              {sales?.open_tables_count ?? data.open_tables_count ?? 0}
               <span className="text-base font-medium text-espresso-400">
-                /{data.total_users ?? 0}
+                /{sales?.total_tables_count ?? 0}
               </span>
             </p>
             <p className="mt-1 text-xs text-espresso-500 tabular-nums">
-              {data.pin_enabled_users ?? 0} tài khoản có PIN ·{' '}
-              {data.recent_audit_count ?? 0} bản ghi nhật ký
+              {data.active_products_count ?? 0} món đang mở bán
             </p>
           </div>
-        ) : (
-          <div className="rounded-2xl border border-cream-200 bg-white p-5 shadow-xs">
+
+          <div className="rounded-2xl border border-roast-300 bg-roast-50/70 p-5 shadow-xs">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-espresso-500">
-                Đăng nhập nhanh PIN
+              <span className="text-xs font-bold text-roast-800">
+                Số dư két tiền mặt
               </span>
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-violet-50 text-violet-700">
-                <ShieldCheck className="h-4 w-4" />
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-roast-600 text-white">
+                <Wallet className="h-4 w-4" />
               </div>
             </div>
-            <p className="mt-3 text-2xl font-bold text-espresso-950">
-              {data.current_user.has_pin ? 'Đã bật PIN' : 'Chưa đặt PIN'}
+            <p className="mt-3 text-2xl font-extrabold text-roast-950 tabular-nums">
+              {formatVnd(sales?.current_cash_balance ?? 0)}
             </p>
-            <p className="mt-1 text-xs text-espresso-500">
-              Hỗ trợ đổi ca nhanh &amp; xác nhận két
+            <Link
+              to="/orders"
+              className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-roast-700 hover:underline"
+            >
+              Xem sổ cái tiền mặt <ArrowRight className="h-3 w-3" />
+            </Link>
+          </div>
+        </section>
+      ) : (
+        <section className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="rounded-2xl border border-cream-200 bg-white p-5 shadow-xs">
+            <span className="text-xs font-semibold text-espresso-500">Bàn đang phục vụ</span>
+            <p className="mt-2 text-3xl font-extrabold text-espresso-950 tabular-nums">
+              {data.open_tables_count ?? 0}
             </p>
           </div>
+          <div className="rounded-2xl border border-cream-200 bg-white p-5 shadow-xs">
+            <span className="text-xs font-semibold text-espresso-500">Món đang mở bán</span>
+            <p className="mt-2 text-3xl font-extrabold text-espresso-950 tabular-nums">
+              {data.active_products_count ?? 0}
+            </p>
+          </div>
+        </section>
+      )}
+
+      {/* Quick Shortcuts */}
+      <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {canViewSales && (
+          <>
+            <Link
+              to="/pos"
+              className="group flex items-center gap-3 rounded-2xl border border-cream-200 bg-white p-4 shadow-xs transition hover:border-roast-400 hover:bg-roast-50/40"
+            >
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-roast-600 text-white">
+                <ShoppingCart className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-bold text-espresso-950">Bán hàng POS</p>
+                <p className="text-xs text-espresso-500">Gọi món &amp; VietQR</p>
+              </div>
+              <ArrowRight className="h-4 w-4 text-espresso-400 group-hover:text-roast-600" />
+            </Link>
+
+            <Link
+              to="/tables"
+              className="group flex items-center gap-3 rounded-2xl border border-cream-200 bg-white p-4 shadow-xs transition hover:border-roast-400 hover:bg-roast-50/40"
+            >
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-600 text-white">
+                <Grid2x2 className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-bold text-espresso-950">Sơ đồ bàn</p>
+                <p className="text-xs text-espresso-500">Chuyển / Ghép / Tách</p>
+              </div>
+              <ArrowRight className="h-4 w-4 text-espresso-400 group-hover:text-sky-600" />
+            </Link>
+
+            <Link
+              to="/orders"
+              className="group flex items-center gap-3 rounded-2xl border border-cream-200 bg-white p-4 shadow-xs transition hover:border-roast-400 hover:bg-roast-50/40"
+            >
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-600 text-white">
+                <Receipt className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-bold text-espresso-950">Hóa đơn &amp; Sổ két</p>
+                <p className="text-xs text-espresso-500">In lại &amp; hoàn tiền</p>
+              </div>
+              <ArrowRight className="h-4 w-4 text-espresso-400 group-hover:text-emerald-600" />
+            </Link>
+          </>
         )}
+
+        <Link
+          to="/menu"
+          className="group flex items-center gap-3 rounded-2xl border border-cream-200 bg-white p-4 shadow-xs transition hover:border-roast-400 hover:bg-roast-50/40"
+        >
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-espresso-900 text-cream-50">
+            <Coffee className="h-5 w-5" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-bold text-espresso-950">Thực đơn</p>
+            <p className="text-xs text-espresso-500">
+              {user?.role === 'barista' ? 'Báo tạm hết món nhanh' : 'Size, topping & giá'}
+            </p>
+          </div>
+          <ArrowRight className="h-4 w-4 text-espresso-400 group-hover:text-espresso-900" />
+        </Link>
       </section>
 
-      {/* Main Grid: Store Summary + Quick Shortcuts */}
-      <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Store info */}
-        <div className="rounded-2xl border border-cream-200 bg-white p-6 shadow-xs lg:col-span-5">
-          <div className="mb-4 flex items-center justify-between">
-            <h3 className="text-base font-bold text-espresso-950">
-              Thông tin quán hiện tại
-            </h3>
-            {user?.role === 'admin' && (
-              <Link
-                to="/settings"
-                className="inline-flex items-center gap-1 text-xs font-semibold text-roast-700 hover:text-roast-800"
-              >
-                Chỉnh sửa <ArrowRight className="h-3.5 w-3.5" />
-              </Link>
-            )}
-          </div>
-          <dl className="divide-y divide-cream-100 text-sm">
-            <div className="flex justify-between gap-4 py-2.5">
-              <dt className="text-espresso-500">Tên quán</dt>
-              <dd className="text-right font-semibold text-espresso-900">
-                {data.store.store_name}
-              </dd>
-            </div>
-            <div className="flex justify-between gap-4 py-2.5">
-              <dt className="text-espresso-500">Địa chỉ</dt>
-              <dd className="max-w-[65%] text-right text-espresso-800">
-                {data.store.address || 'Chưa cập nhật'}
-              </dd>
-            </div>
-            <div className="flex justify-between gap-4 py-2.5">
-              <dt className="text-espresso-500">Số điện thoại</dt>
-              <dd className="text-right text-espresso-800 tabular-nums">
-                {data.store.phone || 'Chưa cập nhật'}
-              </dd>
-            </div>
-            <div className="flex justify-between gap-4 py-2.5">
-              <dt className="text-espresso-500">Ngân hàng VietQR</dt>
-              <dd className="text-right text-espresso-800">
-                {data.store.bank_bin
-                  ? findBankName(data.store.bank_bin)
-                  : 'Chưa cấu hình'}
-              </dd>
-            </div>
-            <div className="flex justify-between gap-4 py-2.5">
-              <dt className="text-espresso-500">STK / Chủ TK</dt>
-              <dd className="text-right text-espresso-800 tabular-nums">
-                {data.store.bank_account_no
-                  ? `${data.store.bank_account_no}${data.store.bank_account_name ? ` · ${data.store.bank_account_name}` : ''}`
-                  : '—'}
-              </dd>
-            </div>
-            <div className="flex justify-between gap-4 py-2.5">
-              <dt className="text-espresso-500">Cập nhật lúc</dt>
-              <dd className="text-right text-xs text-espresso-500 tabular-nums">
-                {formatDateTimeVN(data.store.updated_at, data.store.timezone)}
-              </dd>
-            </div>
-          </dl>
-        </div>
-
-        {/* Quick Actions & Roadmap Progress */}
-        <div className="space-y-6 lg:col-span-7">
-          {/* Shortcuts */}
-          <div className="rounded-2xl border border-cream-200 bg-white p-6 shadow-xs">
-            <h3 className="mb-4 text-base font-bold text-espresso-950">
-              Lối tắt theo vai trò
-            </h3>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              {isMgmt && (
-                <>
-                  <Link
-                    to="/users"
-                    className="group flex items-center gap-3.5 rounded-xl border border-cream-200 bg-cream-50/50 p-4 transition hover:border-roast-300 hover:bg-roast-50/60"
-                  >
-                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-roast-600 shadow-xs ring-1 ring-cream-200">
-                      <Users className="h-5 w-5" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-bold text-espresso-950">
-                        Nhân sự &amp; Mã PIN
-                      </p>
-                      <p className="text-xs text-espresso-500">
-                        Tạo tài khoản, khóa/mở &amp; phân quyền
-                      </p>
-                    </div>
-                    <ArrowRight className="h-4 w-4 text-espresso-400 transition group-hover:translate-x-0.5 group-hover:text-roast-600" />
-                  </Link>
-
-                  <Link
-                    to="/audit-logs"
-                    className="group flex items-center gap-3.5 rounded-xl border border-cream-200 bg-cream-50/50 p-4 transition hover:border-roast-300 hover:bg-roast-50/60"
-                  >
-                    <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-sky-700 shadow-xs ring-1 ring-cream-200">
-                      <ScrollText className="h-5 w-5" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-bold text-espresso-950">
-                        Nhật ký thao tác
-                      </p>
-                      <p className="text-xs text-espresso-500">
-                        Tra cứu lịch sử đăng nhập &amp; chỉnh sửa
-                      </p>
-                    </div>
-                    <ArrowRight className="h-4 w-4 text-espresso-400 transition group-hover:translate-x-0.5 group-hover:text-sky-700" />
-                  </Link>
-                </>
-              )}
-
-              {user?.role === 'admin' && (
-                <Link
-                  to="/settings"
-                  className="group flex items-center gap-3.5 rounded-xl border border-cream-200 bg-cream-50/50 p-4 transition hover:border-roast-300 hover:bg-roast-50/60"
-                >
-                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-emerald-700 shadow-xs ring-1 ring-cream-200">
-                    <Settings className="h-5 w-5" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-bold text-espresso-950">
-                      Cài đặt quán &amp; VietQR
-                    </p>
-                    <p className="text-xs text-espresso-500">
-                      Ngân hàng QR, VAT &amp; mẫu bill 80/58mm
-                    </p>
-                  </div>
-                  <ArrowRight className="h-4 w-4 text-espresso-400 transition group-hover:translate-x-0.5 group-hover:text-emerald-700" />
-                </Link>
-              )}
-
-              <Link
-                to={user?.role === 'barista' ? '/roadmap/kds' : '/roadmap/pos'}
-                className="group flex items-center gap-3.5 rounded-xl border border-cream-200 bg-cream-50/50 p-4 transition hover:border-roast-300 hover:bg-roast-50/60"
-              >
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-violet-700 shadow-xs ring-1 ring-cream-200">
-                  <Clock className="h-5 w-5" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-bold text-espresso-950">
-                    {user?.role === 'barista'
-                      ? 'Xem lộ trình Quầy KDS (Phase 2)'
-                      : 'Xem lộ trình POS & VietQR (Phase 1)'}
-                  </p>
-                  <p className="text-xs text-espresso-500">
-                    Kiểm tra các phân hệ sắp triển khai
-                  </p>
-                </div>
-                <ArrowRight className="h-4 w-4 text-espresso-400 transition group-hover:translate-x-0.5 group-hover:text-violet-700" />
-              </Link>
-            </div>
-          </div>
-
-          {/* Roadmap Chart (Recharts) */}
-          <div className="rounded-2xl border border-cream-200 bg-white p-6 shadow-xs">
-            <div className="mb-3 flex items-center justify-between">
+      {/* Charts & Top Selling */}
+      {canViewSales && (
+        <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          {/* 7-day Revenue Chart */}
+          <div className="rounded-2xl border border-cream-200 bg-white p-6 shadow-xs lg:col-span-7">
+            <div className="mb-4 flex items-center justify-between">
               <div>
                 <h3 className="text-base font-bold text-espresso-950">
-                  Tiến độ triển khai theo Phase
+                  Doanh thu 7 ngày gần nhất
                 </h3>
                 <p className="text-xs text-espresso-500">
-                  Làm cuốn chiếu từng phase, kiểm thử xanh trước khi sang bước tiếp theo
+                  Chỉ tính hóa đơn đã thanh toán (VNĐ)
                 </p>
               </div>
-              <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-200">
-                1 / 6 Phase
-              </span>
             </div>
-            <div className="h-44 w-full">
+            <div className="h-64 w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart
-                  data={ROADMAP_PHASES}
-                  margin={{ top: 8, right: 8, left: -24, bottom: 0 }}
-                >
+                <BarChart data={revenueSeries} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
                   <XAxis
-                    dataKey="phase"
+                    dataKey="label"
                     tick={{ fontSize: 12, fill: '#5c4033', fontWeight: 600 }}
                     axisLine={false}
                     tickLine={false}
                   />
                   <YAxis
-                    domain={[0, 100]}
                     tick={{ fontSize: 11, fill: '#765544' }}
                     axisLine={false}
                     tickLine={false}
-                    tickFormatter={(v: number) => `${v}%`}
+                    tickFormatter={(v: number) =>
+                      v >= 1_000_000 ? `${(v / 1_000_000).toFixed(1)}tr` : `${Math.round(v / 1000)}k`
+                    }
                   />
                   <Tooltip
                     cursor={{ fill: '#f4eee4' }}
-                    formatter={(val) => [`${val}%`, 'Tiến độ']}
-                    labelFormatter={(_, payload) => {
-                      const item = payload?.[0]?.payload as (typeof ROADMAP_PHASES)[number] | undefined;
-                      return item ? `${item.phase}: ${item.name} (${item.status})` : '';
-                    }}
+                    formatter={(val) => [formatVnd(Number(val) || 0), 'Doanh thu']}
                     contentStyle={{
                       borderRadius: '12px',
                       border: '1px solid #e8dfd1',
                       fontSize: '12px',
                     }}
                   />
-                  <Bar dataKey="progress" radius={[8, 8, 4, 4]} background={{ fill: '#f4eee4', radius: 8 }}>
-                    {ROADMAP_PHASES.map((entry) => (
-                      <Cell
-                        key={entry.phase}
-                        fill={entry.progress === 100 ? '#b45309' : '#d9cbb6'}
-                      />
-                    ))}
-                  </Bar>
+                  <Bar dataKey="revenue" radius={[8, 8, 4, 4]} fill="#b45309" />
                 </BarChart>
               </ResponsiveContainer>
             </div>
-            <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {ROADMAP_PHASES.map((p) => (
-                <div
-                  key={p.phase}
-                  className="flex items-start gap-2.5 rounded-xl bg-cream-50 px-3 py-2 text-xs"
-                >
-                  <span
-                    className={`mt-0.5 shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
-                      p.progress === 100
-                        ? 'bg-roast-600 text-white'
-                        : 'bg-cream-200 text-espresso-700'
-                    }`}
-                  >
-                    {p.phase}
-                  </span>
-                  <div className="min-w-0">
-                    <p className="font-semibold text-espresso-900">
-                      {p.name}{' '}
-                      <span className="font-normal text-espresso-500">
-                        · {p.status}
-                      </span>
-                    </p>
-                    <p className="mt-0.5 text-[11px] leading-snug text-espresso-500">
-                      {p.summary}
-                    </p>
-                  </div>
-                </div>
-              ))}
-            </div>
           </div>
-        </div>
-      </section>
+
+          {/* Payment Method Breakdown */}
+          <div className="rounded-2xl border border-cream-200 bg-white p-6 shadow-xs lg:col-span-5">
+            <h3 className="text-base font-bold text-espresso-950">
+              Cơ cấu thanh toán hôm nay
+            </h3>
+            <p className="text-xs text-espresso-500">Phân bổ theo phương thức thu tiền</p>
+
+            {paymentSeries.length === 0 ? (
+              <div className="flex h-52 items-center justify-center text-xs text-espresso-400">
+                Chưa có giao dịch thanh toán nào hôm nay.
+              </div>
+            ) : (
+              <div className="mt-3 flex flex-col items-center gap-4">
+                <div className="h-44 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie
+                        data={paymentSeries}
+                        dataKey="value"
+                        nameKey="name"
+                        innerRadius={48}
+                        outerRadius={76}
+                        paddingAngle={3}
+                      >
+                        {paymentSeries.map((entry) => (
+                          <Cell key={entry.name} fill={entry.color} />
+                        ))}
+                      </Pie>
+                      <Tooltip
+                        formatter={(val) => [formatVnd(Number(val) || 0), 'Số tiền']}
+                        contentStyle={{
+                          borderRadius: '12px',
+                          border: '1px solid #e8dfd1',
+                          fontSize: '12px',
+                        }}
+                      />
+                    </PieChart>
+                  </ResponsiveContainer>
+                </div>
+
+                <div className="w-full space-y-2">
+                  {paymentSeries.map((p) => (
+                    <div
+                      key={p.name}
+                      className="flex items-center justify-between rounded-xl bg-cream-50 px-3 py-2 text-xs tabular-nums"
+                    >
+                      <span className="flex items-center gap-2 font-semibold text-espresso-800">
+                        <span
+                          className="h-2.5 w-2.5 rounded-full"
+                          style={{ backgroundColor: p.color }}
+                        />
+                        {p.name} ({p.count})
+                      </span>
+                      <span className="font-bold text-espresso-950">{formatVnd(p.value)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Top Products */}
+          <div className="rounded-2xl border border-cream-200 bg-white p-6 shadow-xs lg:col-span-12">
+            <div className="mb-3 flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-espresso-950">
+                  Top món bán chạy hôm nay
+                </h3>
+                <p className="text-xs text-espresso-500">
+                  Xếp hạng theo doanh thu từ các hóa đơn đã thanh toán
+                </p>
+              </div>
+            </div>
+
+            {!sales || sales.top_products.length === 0 ? (
+              <p className="py-8 text-center text-xs text-espresso-400">
+                Chưa có dữ liệu món bán hôm nay. Hãy mở POS để tạo đơn hàng đầu tiên!
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {sales.top_products.map((item, idx) => (
+                  <div
+                    key={`${item.product_name}-${idx}`}
+                    className="flex items-center justify-between rounded-2xl border border-cream-200 bg-cream-50/50 p-3.5"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-extrabold ${
+                          idx === 0
+                            ? 'bg-roast-600 text-white'
+                            : 'bg-cream-200 text-espresso-800'
+                        }`}
+                      >
+                        {idx + 1}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-bold text-espresso-950">
+                          {item.product_name}
+                        </p>
+                        <p className="text-[11px] text-espresso-500 tabular-nums">
+                          {item.quantity_sold} ly / phần
+                        </p>
+                      </div>
+                    </div>
+                    <span className="ml-2 shrink-0 text-xs font-extrabold text-roast-700 tabular-nums">
+                      {formatVnd(item.revenue)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

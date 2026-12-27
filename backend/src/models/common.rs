@@ -22,4 +22,11 @@ pub struct OverviewResponse {
     pub pin_enabled_users: Option<i64>,
     pub recent_audit_count: Option<i64>,
     pub vietqr_configured: bool,
+    // Phase 1 backward-compatible additions
+    pub today_revenue: Option<i64>,
+    pub paid_orders_today: Option<i64>,
+    pub average_order_value: Option<i64>,
+    pub open_tables_count: Option<i64>,
+    pub active_products_count: Option<i64>,
+    pub current_cash_balance: Option<i64>,
 }

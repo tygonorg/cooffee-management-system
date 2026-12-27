@@ -1,4 +1,12 @@
-import type { UserRole } from '../types';
+import type {
+  CashLedgerEntryType,
+  OrderChannel,
+  OrderStatus,
+  PaymentMethod,
+  ProductStatus,
+  TableStatus,
+  UserRole,
+} from '../types';
 
 export const DEFAULT_TIMEZONE = 'Asia/Ho_Chi_Minh';
 
@@ -30,6 +38,21 @@ export function formatDateTimeVN(
   }).format(date);
 }
 
+export function formatTimeVN(
+  iso: string | Date,
+  timeZone: string = DEFAULT_TIMEZONE,
+): string {
+  const date = typeof iso === 'string' ? new Date(iso) : iso;
+  if (Number.isNaN(date.getTime())) return '—';
+  return new Intl.DateTimeFormat('vi-VN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+    timeZone,
+  }).format(date);
+}
+
 export function formatDateVN(
   iso: string | Date,
   timeZone: string = DEFAULT_TIMEZONE,
@@ -42,6 +65,37 @@ export function formatDateVN(
     year: 'numeric',
     timeZone,
   }).format(date);
+}
+
+export function formatElapsedMinutes(iso: string): string {
+  const start = new Date(iso).getTime();
+  if (Number.isNaN(start)) return '';
+  const mins = Math.max(0, Math.floor((Date.now() - start) / 60_000));
+  if (mins < 60) return `${mins} phút`;
+  const hours = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return `${hours}g${rem > 0 ? ` ${rem}p` : ''}`;
+}
+
+export function getSuggestedCashAmounts(due: number): number[] {
+  if (due <= 0) return [0];
+  const candidates = new Set<number>([due]);
+  const steps = [10_000, 20_000, 50_000, 100_000, 200_000, 500_000];
+  for (const step of steps) {
+    const rounded = Math.ceil(due / step) * step;
+    if (rounded >= due) candidates.add(rounded);
+  }
+  for (const fixed of [50_000, 100_000, 200_000, 500_000, 1_000_000]) {
+    if (fixed >= due) candidates.add(fixed);
+  }
+  return Array.from(candidates).sort((a, b) => a - b).slice(0, 6);
+}
+
+export function todayDateInputValue(): string {
+  const now = new Date();
+  const offsetMs = 7 * 60 * 60 * 1000;
+  const vn = new Date(now.getTime() + offsetMs);
+  return vn.toISOString().slice(0, 10);
 }
 
 export const ROLE_META: Record<
@@ -57,28 +111,28 @@ export const ROLE_META: Record<
   admin: {
     label: 'Chủ quán (Admin)',
     shortLabel: 'Chủ quán',
-    description: 'Toàn quyền cấu hình quán, VietQR, nhân sự, tài chính và nhật ký hệ thống.',
+    description: 'Toàn quyền cấu hình quán, VietQR, thực đơn, nhân sự, tài chính và nhật ký hệ thống.',
     badgeClass: 'bg-roast-100 text-roast-800 ring-1 ring-roast-300/70',
     avatarClass: 'bg-roast-600 text-white',
   },
   manager: {
     label: 'Quản lý ca (Manager)',
     shortLabel: 'Quản lý ca',
-    description: 'Quản lý nhân viên thu ngân/pha chế, xem nhật ký thao tác và điều hành ca làm việc.',
+    description: 'Điều hành POS, bàn, thực đơn, hoàn tiền hóa đơn, nhân sự ca và xem báo cáo doanh thu.',
     badgeClass: 'bg-sky-50 text-sky-800 ring-1 ring-sky-200',
     avatarClass: 'bg-sky-700 text-white',
   },
   cashier: {
     label: 'Thu ngân / Phục vụ',
     shortLabel: 'Thu ngân',
-    description: 'Bán hàng tại quầy POS, thu tiền mặt/VietQR, in hóa đơn và bàn giao két cuối ca.',
+    description: 'Bán hàng tại quầy POS, thu tiền mặt/VietQR, in hóa đơn và theo dõi sổ tiền mặt.',
     badgeClass: 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200',
     avatarClass: 'bg-emerald-700 text-white',
   },
   barista: {
     label: 'Pha chế (Barista)',
     shortLabel: 'Pha chế',
-    description: 'Theo dõi màn hình quầy pha chế KDS, cập nhật trạng thái món và báo hết nguyên liệu.',
+    description: 'Theo dõi đơn hàng, bật/tắt nhanh món tạm hết (86 item) và sẵn sàng kết nối quầy KDS.',
     badgeClass: 'bg-violet-50 text-violet-800 ring-1 ring-violet-200',
     avatarClass: 'bg-violet-700 text-white',
   },
@@ -109,12 +163,102 @@ export const AUDIT_ACTION_LABELS: Record<string, { label: string; color: string 
   'user.pin': { label: 'Cập nhật mã PIN', color: 'bg-violet-50 text-violet-700 ring-violet-200' },
   'settings.update': { label: 'Cập nhật cài đặt quán', color: 'bg-roast-100 text-roast-800 ring-roast-300' },
   'system.seed': { label: 'Khởi tạo dữ liệu mẫu', color: 'bg-slate-100 text-slate-700 ring-slate-200' },
+  'category.create': { label: 'Thêm danh mục', color: 'bg-sky-50 text-sky-700 ring-sky-200' },
+  'category.update': { label: 'Sửa danh mục', color: 'bg-amber-50 text-amber-800 ring-amber-200' },
+  'category.delete': { label: 'Xóa danh mục', color: 'bg-rose-50 text-rose-700 ring-rose-200' },
+  'product.create': { label: 'Thêm món', color: 'bg-sky-50 text-sky-700 ring-sky-200' },
+  'product.update': { label: 'Cập nhật món', color: 'bg-amber-50 text-amber-800 ring-amber-200' },
+  'product.status': { label: 'Đổi trạng thái món', color: 'bg-orange-50 text-orange-800 ring-orange-200' },
+  'modifier_group.create': { label: 'Thêm nhóm tùy chọn', color: 'bg-sky-50 text-sky-700 ring-sky-200' },
+  'modifier_group.update': { label: 'Sửa nhóm tùy chọn', color: 'bg-amber-50 text-amber-800 ring-amber-200' },
+  'modifier_group.delete': { label: 'Xóa nhóm tùy chọn', color: 'bg-rose-50 text-rose-700 ring-rose-200' },
+  'zone.create': { label: 'Thêm khu vực', color: 'bg-sky-50 text-sky-700 ring-sky-200' },
+  'zone.update': { label: 'Sửa khu vực', color: 'bg-amber-50 text-amber-800 ring-amber-200' },
+  'zone.delete': { label: 'Xóa khu vực', color: 'bg-rose-50 text-rose-700 ring-rose-200' },
+  'table.create': { label: 'Thêm bàn', color: 'bg-sky-50 text-sky-700 ring-sky-200' },
+  'table.update': { label: 'Sửa bàn', color: 'bg-amber-50 text-amber-800 ring-amber-200' },
+  'table.transfer': { label: 'Chuyển bàn', color: 'bg-indigo-50 text-indigo-700 ring-indigo-200' },
+  'table.merge': { label: 'Ghép bàn', color: 'bg-indigo-50 text-indigo-700 ring-indigo-200' },
+  'order.create': { label: 'Mở đơn tại bàn', color: 'bg-sky-50 text-sky-700 ring-sky-200' },
+  'order.create_and_pay': { label: 'Bán & thanh toán nhanh', color: 'bg-emerald-50 text-emerald-700 ring-emerald-200' },
+  'order.pay': { label: 'Thanh toán hóa đơn', color: 'bg-emerald-50 text-emerald-700 ring-emerald-200' },
+  'order.split': { label: 'Tách đơn', color: 'bg-violet-50 text-violet-700 ring-violet-200' },
+  'order.cancel': { label: 'Hủy đơn nháp', color: 'bg-orange-50 text-orange-800 ring-orange-200' },
+  'order.refund': { label: 'Hoàn tiền hóa đơn', color: 'bg-rose-50 text-rose-700 ring-rose-200' },
 };
 
 export const ENTITY_TYPE_LABELS: Record<string, string> = {
   user: 'Nhân sự',
   store_settings: 'Cài đặt quán',
   system: 'Hệ thống',
+  category: 'Danh mục',
+  product: 'Món uống',
+  modifier_group: 'Nhóm tùy chọn',
+  zone: 'Khu vực',
+  cafe_table: 'Bàn',
+  order: 'Đơn hàng',
+};
+
+export const PRODUCT_STATUS_META: Record<ProductStatus, { label: string; badgeClass: string }> = {
+  available: { label: 'Đang bán', badgeClass: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200' },
+  out_of_stock: { label: 'Tạm hết', badgeClass: 'bg-amber-50 text-amber-800 ring-1 ring-amber-200' },
+  inactive: { label: 'Ngừng bán', badgeClass: 'bg-slate-100 text-slate-600 ring-1 ring-slate-200' },
+};
+
+export const TABLE_STATUS_META: Record<
+  TableStatus,
+  { label: string; cardClass: string; badgeClass: string; dotClass: string }
+> = {
+  available: {
+    label: 'Trống',
+    cardClass: 'border-cream-200 bg-white hover:border-emerald-300',
+    badgeClass: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200',
+    dotClass: 'bg-emerald-500',
+  },
+  occupied: {
+    label: 'Đang phục vụ',
+    cardClass: 'border-roast-300 bg-roast-50/70 hover:border-roast-400',
+    badgeClass: 'bg-roast-100 text-roast-800 ring-1 ring-roast-300',
+    dotClass: 'bg-roast-500',
+  },
+  waiting_payment: {
+    label: 'Chờ thanh toán',
+    cardClass: 'border-sky-300 bg-sky-50/70 hover:border-sky-400',
+    badgeClass: 'bg-sky-100 text-sky-800 ring-1 ring-sky-200',
+    dotClass: 'bg-sky-500',
+  },
+  reserved: {
+    label: 'Đặt trước',
+    cardClass: 'border-violet-300 bg-violet-50/70 hover:border-violet-400',
+    badgeClass: 'bg-violet-100 text-violet-800 ring-1 ring-violet-200',
+    dotClass: 'bg-violet-500',
+  },
+};
+
+export const CHANNEL_META: Record<OrderChannel, { label: string; badgeClass: string }> = {
+  dine_in: { label: 'Tại bàn', badgeClass: 'bg-roast-50 text-roast-800 ring-1 ring-roast-200' },
+  take_away: { label: 'Mang về', badgeClass: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200' },
+  delivery: { label: 'Giao hàng', badgeClass: 'bg-sky-50 text-sky-700 ring-1 ring-sky-200' },
+};
+
+export const ORDER_STATUS_META: Record<OrderStatus, { label: string; badgeClass: string }> = {
+  open: { label: 'Đang mở', badgeClass: 'bg-amber-50 text-amber-800 ring-1 ring-amber-200' },
+  paid: { label: 'Đã thanh toán', badgeClass: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200' },
+  cancelled: { label: 'Đã hủy', badgeClass: 'bg-slate-100 text-slate-600 ring-1 ring-slate-200' },
+  refunded: { label: 'Đã hoàn tiền', badgeClass: 'bg-rose-50 text-rose-700 ring-1 ring-rose-200' },
+};
+
+export const PAYMENT_METHOD_META: Record<PaymentMethod, { label: string; shortLabel: string; color: string }> = {
+  cash: { label: 'Tiền mặt', shortLabel: 'TM', color: '#b45309' },
+  bank_transfer: { label: 'Chuyển khoản (VietQR)', shortLabel: 'VietQR', color: '#0284c7' },
+  card: { label: 'Thẻ ngân hàng', shortLabel: 'Thẻ', color: '#7c3aed' },
+  ewallet: { label: 'Ví điện tử', shortLabel: 'Ví', color: '#059669' },
+};
+
+export const LEDGER_ENTRY_META: Record<CashLedgerEntryType, { label: string; badgeClass: string }> = {
+  sale_cash: { label: 'Thu tiền mặt', badgeClass: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200' },
+  refund_cash: { label: 'Hoàn tiền mặt', badgeClass: 'bg-rose-50 text-rose-700 ring-1 ring-rose-200' },
+  adjustment: { label: 'Điều chỉnh', badgeClass: 'bg-amber-50 text-amber-800 ring-1 ring-amber-200' },
 };
 
 export const VIETQR_BANKS: { bin: string; shortName: string; name: string }[] = [

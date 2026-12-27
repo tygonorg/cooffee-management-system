@@ -5,8 +5,8 @@ Nền tảng quản lý quán cà phê theo lộ trình cuốn chiếu **Phase 0
 - **Frontend**: React 19 + TypeScript + Vite 6 + **Tailwind CSS v4** (`@tailwindcss/vite`) + `react-router-dom` + `@tanstack/react-query` + `recharts` + `lucide-react`.
 - **Ngôn ngữ & Tiền tệ mặc định**: Tiếng Việt — **VNĐ (`₫`)** (toàn bộ tiền tệ lưu kiểu số nguyên `INTEGER` / `BIGINT`), múi giờ `Asia/Ho_Chi_Minh`.
 
-> **Trạng thái hiện tại:** Đã hoàn thành **Phase 0 — Nền tảng, Tailwind CSS & Phân quyền (Auth/RBAC)**.  
-> Xem tài liệu kỹ thuật & checklist review tại [docs/PHASE_0_SUMMARY.md](docs/PHASE_0_SUMMARY.md).
+> **Trạng thái hiện tại:** Đã hoàn thành triển khai **Phase 0** (QA độc lập `92/92 PASS`) và **Phase 1 — MVP Vận hành Quán** (Thực đơn, Sơ đồ Bàn, POS cảm ứng, VietQR động, In bill nhiệt `80mm`/`58mm` & Sổ cái tiền mặt theo từng hóa đơn).  
+> Xem tài liệu kỹ thuật tại [docs/PHASE_0_SUMMARY.md](docs/PHASE_0_SUMMARY.md) và [docs/PHASE_1_SUMMARY.md](docs/PHASE_1_SUMMARY.md).
 
 ## Cấu trúc thư mục
 
@@ -14,55 +14,58 @@ Nền tảng quản lý quán cà phê theo lộ trình cuốn chiếu **Phase 0
 dashboard/
 ├── docs/
 │   ├── CAFE_MANAGEMENT_PLAN.md  # Kế hoạch tổng thể v2 (Phase 0 -> 6)
-│   └── PHASE_0_SUMMARY.md       # Tài liệu kỹ thuật & review Phase 0
+│   ├── PHASE_0_SUMMARY.md       # Tài liệu kỹ thuật & review Phase 0
+│   └── PHASE_1_SUMMARY.md       # Tài liệu kỹ thuật & review Phase 1
 ├── backend/
 │   ├── Cargo.toml
 │   ├── Dockerfile
 │   ├── .env.example
 │   ├── migrations/
-│   │   ├── sqlite/              # Migration SQL song song cho SQLite
-│   │   └── postgres/            # Migration SQL song song cho PostgreSQL
+│   │   ├── sqlite/              # Migration SQL song song cho SQLite (Phase 0 & Phase 1)
+│   │   └── postgres/            # Migration SQL song song cho PostgreSQL (Phase 0 & Phase 1)
 │   └── src/
 │       ├── main.rs              # Entrypoint & HTTP server
 │       ├── config.rs            # HOST, PORT, DATABASE_URL, JWT_SECRET, STORE_TIMEZONE
 │       ├── error.rs             # Chuẩn hóa lỗi JSON (tiếng Việt)
 │       ├── auth/                # Argon2 password/PIN, JWT, AuthUser RBAC extractor
-│       ├── db/                  # DbPool (Sqlite | Postgres) + users, settings, audit
+│       ├── db/                  # DbPool (Sqlite | Postgres) + users, settings, audit, menu, tables, orders, cash_ledger, dashboard, time
 │       ├── models/              # Struct domain & DTO theo module
 │       ├── routes/              # REST API endpoints (/api/...)
-│       └── tests.rs             # Integration tests trên SQLite in-memory
+│       └── tests.rs             # Integration tests trên SQLite in-memory (9/9 PASS)
 ├── frontend/
 │   ├── Dockerfile
 │   ├── nginx.conf               # Serve SPA + proxy /api -> backend:8080
 │   └── src/
 │       ├── api/client.ts        # Fetch client tự gắn Bearer token & xử lý 401/403
 │       ├── contexts/AuthContext.tsx
-│       ├── components/ProtectedRoute.tsx
+│       ├── components/          # ProtectedRoute, PosItemModal, PaymentModal, ThermalReceipt
 │       ├── layouts/AdminLayout.tsx
-│       ├── pages/               # Login, Overview, Users, Settings, AuditLogs, Roadmap
+│       ├── pages/               # Login, Overview, POS, Tables, Menu, Orders, Users, Settings, AuditLogs, Roadmap
 │       ├── types/index.ts
-│       └── utils/format.ts      # formatVnd, formatDateTimeVN, VietQR helpers
+│       └── utils/format.ts      # formatVnd, formatDateTimeVN, VietQR & mệnh giá helpers
+├── tests/phase0/                # Bộ kiểm thử QA độc lập Phase 0 (92 test cases)
 ├── docker-compose.yml           # Full stack: Frontend + Backend + PostgreSQL
 ├── docker-compose.sqlite.yml    # Full stack: Frontend + Backend + SQLite volume
 └── Makefile
 ```
 
-## 1. Tài khoản Demo (khi `SEED_DEMO_DATA=true`)
+## 1. Tài khoản Demo & Dữ liệu mẫu (khi `SEED_DEMO_DATA=true`)
 
-Khi khởi động trên database trống, backend tự động seed 4 tài khoản mẫu và 1 bản ghi cấu hình quán mặc định tiếng Việt (`Cà Phê Mộc — Flagship`):
+Khi khởi động trên database trống, backend tự động seed (idempotent):
+- 4 tài khoản mẫu (`admin`, `manager`, `cashier`, `barista`) & cấu hình quán tiếng Việt (`Cà Phê Mộc — Flagship`).
+- Thực đơn quán cà phê: 5 danh mục, 15 món đặc trưng Việt Nam, Size `S`/`M`/`L`, 3 nhóm tùy chọn (`Mức đường`, `Mức đá`, `Topping`).
+- Sơ đồ bàn: 3 khu vực (`Tầng 1`, `Tầng 2`, `Sân vườn`) và 12 bàn.
 
-| Vai trò | Username | Mật khẩu | Mã PIN | Quyền hạn Phase 0 |
+| Vai trò | Username | Mật khẩu | Mã PIN | Quyền hạn chính (Phase 0 + Phase 1) |
 | --- | --- | --- | --- | --- |
-| Chủ quán (`admin`) | `admin` | `admin123` | `1111` | Toàn quyền: nhân sự, nhật ký, cài đặt quán & VietQR |
-| Quản lý ca (`manager`) | `manager` | `manager123` | `2222` | Quản lý nhân viên (trừ Admin), xem nhật ký thao tác |
-| Thu ngân (`cashier`) | `cashier` | `cashier123` | `3333` | Xem tổng quan & đọc cấu hình quán |
-| Pha chế (`barista`) | `barista` | `barista123` | `4444` | Xem tổng quan & đọc cấu hình quán |
+| Chủ quán (`admin`) | `admin` | `admin123` | `1111` | Toàn quyền: cài đặt quán & VietQR, nhân sự, nhật ký, thực đơn, bàn, POS, hoàn tiền, sổ két |
+| Quản lý ca (`manager`) | `manager` | `manager123` | `2222` | Quản lý thực đơn/bàn/POS/hoàn tiền, nhân sự (trừ Admin), xem nhật ký & doanh thu |
+| Thu ngân (`cashier`) | `cashier` | `cashier123` | `3333` | Bán hàng POS, quản lý bàn (chuyển/ghép/tách), hủy đơn nháp, xem hóa đơn & sổ két |
+| Pha chế (`barista`) | `barista` | `barista123` | `4444` | Xem thực đơn & gạt nhanh trạng thái tạm hết (`out_of_stock` ↔ `available`) |
 
 > **Lưu ý production:** Đặt `SEED_DEMO_DATA=false` và thay `JWT_SECRET` bằng chuỗi ngẫu nhiên mạnh (≥ 32 ký tự) trước khi triển khai thật.
 
 ## 2. Chạy Dev Local (mặc định dùng SQLite)
-
-Không cần cài database ngoài. SQLite sẽ tự tạo `backend/data/dashboard.db`, chạy migrations và seed dữ liệu mẫu.
 
 **Terminal 1 — Backend (port `8080`):**
 ```bash
@@ -103,28 +106,20 @@ docker compose -f docker-compose.sqlite.yml up --build
 
 ```bash
 # Backend tests (SQLite in-memory)
-cd backend && cargo test
+cd backend && cargo build && cargo test
+
+# Hồi quy Phase 0 (92 test cases)
+python3 tests/phase0/run_all.py
 
 # Frontend type-check & build
 cd frontend && npm run build
 ```
 
-## 6. API Endpoints (Phase 0)
+## 6. Nhóm API Endpoints Chính
 
-| Method | Endpoint | Quyền | Mô tả |
-| --- | --- | --- | --- |
-| `GET` | `/api/health` | Public | Trạng thái server, app name, version, DB driver, timezone |
-| `POST` | `/api/auth/login` | Public | Đăng nhập bằng `username` + `password` → JWT |
-| `POST` | `/api/auth/pin-login` | Public | Đăng nhập nhanh bằng mã PIN 4–6 số → JWT |
-| `GET` | `/api/auth/me` | Đã đăng nhập | Thông tin tài khoản hiện tại |
-| `GET` | `/api/dashboard/overview` | Đã đăng nhập | Dữ liệu trang Tổng quan theo vai trò |
-| `GET` | `/api/users` | Admin / Manager | Danh sách nhân sự (lọc `?search=&role=&is_active=`) |
-| `POST` | `/api/users` | Admin / Manager* | Tạo nhân viên (*Manager không tạo được Admin) |
-| `GET` | `/api/users/{id}` | Admin / Manager | Chi tiết nhân viên |
-| `PUT` / `PATCH` | `/api/users/{id}` | Admin / Manager* | Cập nhật thông tin, vai trò, mật khẩu/PIN |
-| `PATCH` | `/api/users/{id}/status` | Admin / Manager* | Khóa / mở khóa tài khoản |
-| `POST` | `/api/users/{id}/password` | Admin / Manager* | Đặt lại mật khẩu |
-| `POST` | `/api/users/{id}/pin` | Admin / Manager* | Đặt hoặc gỡ mã PIN |
-| `GET` | `/api/settings` | Đã đăng nhập | Đọc thông tin quán, VietQR, VAT, khổ in bill |
-| `PUT` | `/api/settings` | Admin | Cập nhật cài đặt quán & VietQR (ghi audit log) |
-| `GET` | `/api/audit-logs` | Admin / Manager | Tra cứu nhật ký thao tác (phân trang & lọc) |
+- **Phase 0 (Auth, RBAC, Settings, Audit):** `/api/health`, `/api/auth/{login,pin-login,me}`, `/api/users*`, `/api/settings`, `/api/audit-logs`, `/api/dashboard/overview`
+- **Phase 1 (Menu & Modifiers):** `/api/menu/pos`, `/api/categories*`, `/api/products*`, `/api/products/{id}/status`, `/api/modifier-groups*`
+- **Phase 1 (Zones & Tables):** `/api/zones*`, `/api/tables*`, `/api/tables/{id}/{status,transfer,merge}`
+- **Phase 1 (POS Orders, Cash Ledger & Dashboard):** `/api/orders*`, `/api/orders/{id}/{items,split,pay,cancel,refund}`, `/api/cash-ledger`, `/api/dashboard/sales-summary`
+
+Chi tiết hợp đồng API, bảng DB và checklist review xem tại [docs/PHASE_0_SUMMARY.md](docs/PHASE_0_SUMMARY.md) và [docs/PHASE_1_SUMMARY.md](docs/PHASE_1_SUMMARY.md).

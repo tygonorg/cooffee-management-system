@@ -21,6 +21,7 @@ import {
   Truck,
   HeartHandshake,
   Wallet,
+  Receipt,
 } from 'lucide-react';
 import { api } from '../api/client';
 import { useAuth } from '../contexts/AuthContext';
@@ -40,12 +41,39 @@ interface NavItem {
   phase?: string;
 }
 
-const CORE_NAV_ITEMS: NavItem[] = [
+const OPERATIONS_NAV_ITEMS: NavItem[] = [
   {
     to: '/',
     label: 'Tổng quan',
     icon: <LayoutDashboard className="h-[18px] w-[18px]" />,
   },
+  {
+    to: '/pos',
+    label: 'Bán hàng (POS)',
+    icon: <ShoppingCart className="h-[18px] w-[18px]" />,
+    roles: ['admin', 'manager', 'cashier'],
+  },
+  {
+    to: '/tables',
+    label: 'Sơ đồ bàn',
+    icon: <Grid2x2 className="h-[18px] w-[18px]" />,
+    roles: ['admin', 'manager', 'cashier'],
+  },
+  {
+    to: '/menu',
+    label: 'Thực đơn & Size',
+    icon: <UtensilsCrossed className="h-[18px] w-[18px]" />,
+    roles: ['admin', 'manager', 'barista', 'cashier'],
+  },
+  {
+    to: '/orders',
+    label: 'Hóa đơn & Sổ tiền mặt',
+    icon: <Receipt className="h-[18px] w-[18px]" />,
+    roles: ['admin', 'manager', 'cashier'],
+  },
+];
+
+const SYSTEM_NAV_ITEMS: NavItem[] = [
   {
     to: '/users',
     label: 'Nhân sự & Tài khoản',
@@ -67,27 +95,6 @@ const CORE_NAV_ITEMS: NavItem[] = [
 ];
 
 const ROADMAP_NAV_ITEMS: NavItem[] = [
-  {
-    to: '/roadmap/pos',
-    label: 'Bán hàng (POS)',
-    icon: <ShoppingCart className="h-[17px] w-[17px]" />,
-    roles: ['admin', 'manager', 'cashier'],
-    phase: 'P1',
-  },
-  {
-    to: '/roadmap/menu',
-    label: 'Thực đơn & Size',
-    icon: <UtensilsCrossed className="h-[17px] w-[17px]" />,
-    roles: ['admin', 'manager'],
-    phase: 'P1',
-  },
-  {
-    to: '/roadmap/tables',
-    label: 'Sơ đồ bàn',
-    icon: <Grid2x2 className="h-[17px] w-[17px]" />,
-    roles: ['admin', 'manager', 'cashier'],
-    phase: 'P1',
-  },
   {
     to: '/roadmap/kds',
     label: 'Quầy pha chế (KDS)',
@@ -134,8 +141,24 @@ const ROADMAP_NAV_ITEMS: NavItem[] = [
 
 const ROUTE_TITLES: Record<string, { title: string; subtitle: string }> = {
   '/': {
-    title: 'Tổng quan hệ thống',
-    subtitle: 'Nền tảng Phase 0 — Xác thực, phân quyền & cấu hình quán',
+    title: 'Tổng quan quán cà phê',
+    subtitle: 'Doanh thu hôm nay, biểu đồ 7 ngày, cơ cấu thanh toán & top món bán chạy',
+  },
+  '/pos': {
+    title: 'Bán hàng tại quầy (POS)',
+    subtitle: 'Chọn món, size/topping, thanh toán Tiền mặt / VietQR động / Split & in bill 80mm/58mm',
+  },
+  '/tables': {
+    title: 'Khu vực & Sơ đồ bàn',
+    subtitle: 'Theo dõi trạng thái bàn, mở POS nhanh, chuyển bàn, ghép bàn & tách đơn',
+  },
+  '/menu': {
+    title: 'Thực đơn, Size & Topping',
+    subtitle: 'Quản lý danh mục, món uống, nhóm tùy chọn và báo tạm hết nhanh',
+  },
+  '/orders': {
+    title: 'Hóa đơn & Sổ cái Tiền mặt',
+    subtitle: 'Tra cứu lịch sử hóa đơn, in lại bill nhiệt, hoàn tiền & lưu vết tiền mặt theo HĐ',
   },
   '/users': {
     title: 'Nhân sự & Tài khoản',
@@ -143,7 +166,7 @@ const ROUTE_TITLES: Record<string, { title: string; subtitle: string }> = {
   },
   '/audit-logs': {
     title: 'Nhật ký thao tác',
-    subtitle: 'Lưu vết toàn bộ đăng nhập, thay đổi nhân sự và cấu hình quán',
+    subtitle: 'Lưu vết toàn bộ đăng nhập, thay đổi nhân sự, cấu hình quán & hoàn tiền',
   },
   '/settings': {
     title: 'Cài đặt quán & VietQR',
@@ -184,7 +207,8 @@ export function AdminLayout({ children }: { children: ReactNode }) {
   const canSee = (roles?: UserRole[]) =>
     !roles || (user ? roles.includes(user.role) : false);
 
-  const visibleCore = CORE_NAV_ITEMS.filter((item) => canSee(item.roles));
+  const visibleOps = OPERATIONS_NAV_ITEMS.filter((item) => canSee(item.roles));
+  const visibleSystem = SYSTEM_NAV_ITEMS.filter((item) => canSee(item.roles));
   const visibleRoadmap = ROADMAP_NAV_ITEMS.filter((item) => canSee(item.roles));
 
   const pageMeta =
@@ -222,7 +246,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
               {settings?.store_name ?? 'Cà Phê Mộc'}
             </p>
             <p className="text-[11px] font-medium text-espresso-300">
-              Quản trị · Phase 0
+              Vận hành · Phase 1
             </p>
           </div>
         </div>
@@ -239,10 +263,10 @@ export function AdminLayout({ children }: { children: ReactNode }) {
       {/* Navigation */}
       <nav className="flex-1 overflow-y-auto px-3 py-4">
         <p className="mb-2 px-3 text-[10px] font-semibold tracking-wider text-espresso-400 uppercase">
-          Hệ thống (Phase 0)
+          Vận hành quán (Phase 1)
         </p>
         <div className="space-y-1">
-          {visibleCore.map((item) => (
+          {visibleOps.map((item) => (
             <NavLink
               key={item.to}
               to={item.to}
@@ -261,8 +285,34 @@ export function AdminLayout({ children }: { children: ReactNode }) {
           ))}
         </div>
 
-        <p className="mt-6 mb-2 px-3 text-[10px] font-semibold tracking-wider text-espresso-400 uppercase">
-          Lộ trình (Phase 1–5)
+        {visibleSystem.length > 0 && (
+          <>
+            <p className="mt-5 mb-2 px-3 text-[10px] font-semibold tracking-wider text-espresso-400 uppercase">
+              Hệ thống &amp; Quản trị
+            </p>
+            <div className="space-y-1">
+              {visibleSystem.map((item) => (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  className={({ isActive }) =>
+                    `flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+                      isActive
+                        ? 'bg-roast-600/20 text-roast-300 ring-1 ring-roast-500/35'
+                        : 'text-espresso-200 hover:bg-espresso-800/80 hover:text-cream-50'
+                    }`
+                  }
+                >
+                  {item.icon}
+                  <span>{item.label}</span>
+                </NavLink>
+              ))}
+            </div>
+          </>
+        )}
+
+        <p className="mt-5 mb-2 px-3 text-[10px] font-semibold tracking-wider text-espresso-400 uppercase">
+          Lộ trình (Phase 2–5)
         </p>
         <div className="space-y-0.5">
           {visibleRoadmap.map((item) => (
@@ -416,7 +466,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-8">
+        <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-5 sm:px-6 lg:px-8">
           {children}
         </main>
       </div>

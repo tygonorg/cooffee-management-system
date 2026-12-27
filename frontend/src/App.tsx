@@ -5,6 +5,10 @@ import { ProtectedRoute } from './components/ProtectedRoute';
 import { AdminLayout } from './layouts/AdminLayout';
 import { LoginPage } from './pages/LoginPage';
 import { OverviewPage } from './pages/OverviewPage';
+import { PosPage } from './pages/PosPage';
+import { TablesPage } from './pages/TablesPage';
+import { MenuPage } from './pages/MenuPage';
+import { OrdersPage } from './pages/OrdersPage';
 import { UsersPage } from './pages/UsersPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { AuditLogsPage } from './pages/AuditLogsPage';
@@ -34,6 +38,50 @@ export function App() {
                 <ProtectedRoute>
                   <AdminLayout>
                     <OverviewPage />
+                  </AdminLayout>
+                </ProtectedRoute>
+              }
+            />
+
+            <Route
+              path="/pos"
+              element={
+                <ProtectedRoute allowedRoles={['admin', 'manager', 'cashier']}>
+                  <AdminLayout>
+                    <PosPage />
+                  </AdminLayout>
+                </ProtectedRoute>
+              }
+            />
+
+            <Route
+              path="/tables"
+              element={
+                <ProtectedRoute allowedRoles={['admin', 'manager', 'cashier']}>
+                  <AdminLayout>
+                    <TablesPage />
+                  </AdminLayout>
+                </ProtectedRoute>
+              }
+            />
+
+            <Route
+              path="/menu"
+              element={
+                <ProtectedRoute allowedRoles={['admin', 'manager', 'cashier', 'barista']}>
+                  <AdminLayout>
+                    <MenuPage />
+                  </AdminLayout>
+                </ProtectedRoute>
+              }
+            />
+
+            <Route
+              path="/orders"
+              element={
+                <ProtectedRoute allowedRoles={['admin', 'manager', 'cashier']}>
+                  <AdminLayout>
+                    <OrdersPage />
                   </AdminLayout>
                 </ProtectedRoute>
               }

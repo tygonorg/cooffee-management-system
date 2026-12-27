@@ -2,14 +2,35 @@ import type {
   AuditLogListResponse,
   AuditLogParams,
   AuthResponse,
+  CafeTable,
+  CashLedgerParams,
+  CashLedgerResponse,
+  Category,
+  CreateOrderPayload,
   CreateUserPayload,
+  DiscountType,
   HealthResponse,
+  ListOrdersParams,
   ListUsersParams,
+  ModifierGroup,
+  OrderChannel,
+  OrderDetail,
+  OrderItemInput,
+  OrderListResponse,
   OverviewResponse,
+  PaymentInput,
+  PosMenuResponse,
+  Product,
+  ProductStatus,
+  SalesSummaryResponse,
+  SaveModifierGroupPayload,
+  SaveProductPayload,
   StoreSettings,
+  TableStatus,
   UpdateStoreSettingsPayload,
   UpdateUserPayload,
   User,
+  Zone,
 } from '../types';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
@@ -104,6 +125,7 @@ async function request<T>(
 }
 
 export const api = {
+  // Phase 0
   health: () => request<HealthResponse>('/health', undefined, { skipAuthHandler: true }),
 
   login: (username: string, password: string) =>
@@ -129,6 +151,8 @@ export const api = {
   me: () => request<User>('/auth/me'),
 
   overview: () => request<OverviewResponse>('/dashboard/overview'),
+
+  salesSummary: () => request<SalesSummaryResponse>('/dashboard/sales-summary'),
 
   getSettings: () => request<StoreSettings>('/settings'),
 
@@ -186,5 +210,206 @@ export const api = {
     if (params?.search?.trim()) qs.set('search', params.search.trim());
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return request<AuditLogListResponse>(`/audit-logs${suffix}`);
+  },
+
+  // Phase 1: Menu & Modifiers
+  getPosMenu: () => request<PosMenuResponse>('/menu/pos'),
+
+  listCategories: (includeInactive = true) =>
+    request<Category[]>(`/categories?include_inactive=${includeInactive}`),
+
+  createCategory: (payload: { name: string; description: string; sort_order: number; is_active: boolean }) =>
+    request<Category>('/categories', { method: 'POST', body: JSON.stringify(payload) }),
+
+  updateCategory: (
+    id: string,
+    payload: { name?: string; description?: string; sort_order?: number; is_active?: boolean },
+  ) => request<Category>(`/categories/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(payload) }),
+
+  deleteCategory: (id: string) =>
+    request<void>(`/categories/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  listProducts: (params?: { category_id?: string; status?: string; search?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.category_id) qs.set('category_id', params.category_id);
+    if (params?.status) qs.set('status', params.status);
+    if (params?.search?.trim()) qs.set('search', params.search.trim());
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<Product[]>(`/products${suffix}`);
+  },
+
+  createProduct: (payload: SaveProductPayload) =>
+    request<Product>('/products', { method: 'POST', body: JSON.stringify(payload) }),
+
+  updateProduct: (id: string, payload: Partial<SaveProductPayload>) =>
+    request<Product>(`/products/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(payload) }),
+
+  updateProductStatus: (id: string, status: ProductStatus) =>
+    request<Product>(`/products/${encodeURIComponent(id)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }),
+
+  listModifierGroups: () => request<ModifierGroup[]>('/modifier-groups'),
+
+  createModifierGroup: (payload: SaveModifierGroupPayload) =>
+    request<ModifierGroup>('/modifier-groups', { method: 'POST', body: JSON.stringify(payload) }),
+
+  updateModifierGroup: (id: string, payload: Partial<SaveModifierGroupPayload>) =>
+    request<ModifierGroup>(`/modifier-groups/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteModifierGroup: (id: string) =>
+    request<void>(`/modifier-groups/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  // Phase 1: Zones & Tables
+  listZones: (includeInactive = true) =>
+    request<Zone[]>(`/zones?include_inactive=${includeInactive}`),
+
+  createZone: (payload: { name: string; sort_order: number; is_active: boolean }) =>
+    request<Zone>('/zones', { method: 'POST', body: JSON.stringify(payload) }),
+
+  updateZone: (id: string, payload: { name?: string; sort_order?: number; is_active?: boolean }) =>
+    request<Zone>(`/zones/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(payload) }),
+
+  deleteZone: (id: string) =>
+    request<void>(`/zones/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  listTables: (params?: { zone_id?: string; status?: string; include_inactive?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (params?.zone_id) qs.set('zone_id', params.zone_id);
+    if (params?.status) qs.set('status', params.status);
+    if (params?.include_inactive !== undefined) qs.set('include_inactive', String(params.include_inactive));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<CafeTable[]>(`/tables${suffix}`);
+  },
+
+  createTable: (payload: { zone_id: string; name: string; capacity: number; sort_order: number; is_active: boolean }) =>
+    request<CafeTable>('/tables', { method: 'POST', body: JSON.stringify(payload) }),
+
+  updateTable: (
+    id: string,
+    payload: { zone_id?: string; name?: string; capacity?: number; status?: TableStatus; sort_order?: number; is_active?: boolean },
+  ) => request<CafeTable>(`/tables/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(payload) }),
+
+  updateTableStatus: (id: string, status: TableStatus) =>
+    request<CafeTable>(`/tables/${encodeURIComponent(id)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }),
+
+  transferTable: (sourceTableId: string, targetTableId: string, orderId?: string) =>
+    request<{ source_table_id: string; target_table_id: string; moved_order_ids: string[] }>(
+      `/tables/${encodeURIComponent(sourceTableId)}/transfer`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ target_table_id: targetTableId, order_id: orderId }),
+      },
+    ),
+
+  mergeTables: (sourceTableId: string, targetTableId: string) =>
+    request<{ source_order_id: string; target_order_id: string; merged_item_count: number; order: OrderDetail }>(
+      `/tables/${encodeURIComponent(sourceTableId)}/merge`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ target_table_id: targetTableId }),
+      },
+    ),
+
+  // Phase 1: Orders & Cash Ledger
+  listOrders: (params?: ListOrdersParams) => {
+    const qs = new URLSearchParams();
+    if (params?.date) qs.set('date', params.date);
+    if (params?.from_date) qs.set('from_date', params.from_date);
+    if (params?.to_date) qs.set('to_date', params.to_date);
+    if (params?.status) qs.set('status', params.status);
+    if (params?.channel) qs.set('channel', params.channel);
+    if (params?.table_id) qs.set('table_id', params.table_id);
+    if (params?.search?.trim()) qs.set('search', params.search.trim());
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.page_size) qs.set('page_size', String(params.page_size));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<OrderListResponse>(`/orders${suffix}`);
+  },
+
+  getOrder: (id: string) => request<OrderDetail>(`/orders/${encodeURIComponent(id)}`),
+
+  createOrder: (payload: CreateOrderPayload) =>
+    request<OrderDetail>('/orders', { method: 'POST', body: JSON.stringify(payload) }),
+
+  updateOrder: (
+    id: string,
+    payload: {
+      channel?: OrderChannel;
+      delivery_source?: string | null;
+      table_id?: string | null;
+      clear_table?: boolean;
+      discount_type?: DiscountType;
+      discount_value?: number;
+      notes?: string;
+    },
+  ) => request<OrderDetail>(`/orders/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(payload) }),
+
+  addOrderItems: (id: string, items: OrderItemInput[]) =>
+    request<OrderDetail>(`/orders/${encodeURIComponent(id)}/items`, {
+      method: 'POST',
+      body: JSON.stringify({ items }),
+    }),
+
+  updateOrderItem: (orderId: string, itemId: string, payload: { quantity?: number; notes?: string }) =>
+    request<OrderDetail>(`/orders/${encodeURIComponent(orderId)}/items/${encodeURIComponent(itemId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteOrderItem: (orderId: string, itemId: string) =>
+    request<OrderDetail>(`/orders/${encodeURIComponent(orderId)}/items/${encodeURIComponent(itemId)}`, {
+      method: 'DELETE',
+    }),
+
+  splitOrder: (
+    orderId: string,
+    payload: { target_table_id?: string | null; items: { order_item_id: string; quantity: number }[]; notes?: string },
+  ) =>
+    request<{ source_order: OrderDetail; new_order: OrderDetail }>(
+      `/orders/${encodeURIComponent(orderId)}/split`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+
+  payOrder: (
+    orderId: string,
+    payload: { payments: PaymentInput[]; discount_type?: DiscountType; discount_value?: number; notes?: string },
+  ) =>
+    request<OrderDetail>(`/orders/${encodeURIComponent(orderId)}/pay`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  cancelOrder: (orderId: string, reason: string) =>
+    request<OrderDetail>(`/orders/${encodeURIComponent(orderId)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+
+  refundOrder: (orderId: string, reason: string) =>
+    request<OrderDetail>(`/orders/${encodeURIComponent(orderId)}/refund`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+
+  listCashLedger: (params?: CashLedgerParams) => {
+    const qs = new URLSearchParams();
+    if (params?.date) qs.set('date', params.date);
+    if (params?.from_date) qs.set('from_date', params.from_date);
+    if (params?.to_date) qs.set('to_date', params.to_date);
+    if (params?.invoice_number?.trim()) qs.set('invoice_number', params.invoice_number.trim());
+    if (params?.entry_type) qs.set('entry_type', params.entry_type);
+    if (params?.search?.trim()) qs.set('search', params.search.trim());
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.page_size) qs.set('page_size', String(params.page_size));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<CashLedgerResponse>(`/cash-ledger${suffix}`);
   },
 };
