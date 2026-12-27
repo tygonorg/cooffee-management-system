@@ -1,10 +1,14 @@
 import type {
   CashLedgerEntryType,
   CashMovementType,
+  FundSource,
+  InventoryTxType,
   KitchenStatus,
   OrderChannel,
   OrderStatus,
   PaymentMethod,
+  PoPaymentStatus,
+  PoStatus,
   ProductStatus,
   TableStatus,
   UserRole,
@@ -190,6 +194,18 @@ export const AUDIT_ACTION_LABELS: Record<string, { label: string; color: string 
   'shift.open': { label: 'Mở ca làm việc', color: 'bg-emerald-50 text-emerald-700 ring-emerald-200' },
   'shift.cash_movement': { label: 'Thu/Chi lẻ & Nộp giữa ca', color: 'bg-amber-50 text-amber-800 ring-amber-200' },
   'shift.close': { label: 'Chốt & bàn giao ca', color: 'bg-indigo-50 text-indigo-700 ring-indigo-200' },
+  'supplier.create': { label: 'Thêm nhà cung cấp', color: 'bg-sky-50 text-sky-700 ring-sky-200' },
+  'supplier.update': { label: 'Cập nhật NCC', color: 'bg-amber-50 text-amber-800 ring-amber-200' },
+  'supplier.ingredients_update': { label: 'Cập nhật bảng giá NCC', color: 'bg-teal-50 text-teal-700 ring-teal-200' },
+  'purchase_order.create': { label: 'Lập phiếu nhập hàng', color: 'bg-sky-50 text-sky-700 ring-sky-200' },
+  'purchase_order.receive': { label: 'Xác nhận nhập kho (WAC)', color: 'bg-emerald-50 text-emerald-700 ring-emerald-200' },
+  'purchase_order.cancel': { label: 'Hủy phiếu nhập nháp', color: 'bg-slate-100 text-slate-600 ring-slate-200' },
+  'supplier_payment.create': { label: 'Thanh toán công nợ NCC', color: 'bg-indigo-50 text-indigo-700 ring-indigo-200' },
+  'ingredient.create': { label: 'Thêm nguyên liệu', color: 'bg-sky-50 text-sky-700 ring-sky-200' },
+  'ingredient.update': { label: 'Sửa nguyên liệu', color: 'bg-amber-50 text-amber-800 ring-amber-200' },
+  'inventory.waste': { label: 'Xuất hủy / hao hụt kho', color: 'bg-rose-50 text-rose-700 ring-rose-200' },
+  'stocktake.create': { label: 'Kiểm kho định kỳ', color: 'bg-violet-50 text-violet-700 ring-violet-200' },
+  'recipe.update': { label: 'Cập nhật công thức BOM', color: 'bg-roast-100 text-roast-800 ring-roast-300' },
 };
 
 export const ENTITY_TYPE_LABELS: Record<string, string> = {
@@ -204,7 +220,49 @@ export const ENTITY_TYPE_LABELS: Record<string, string> = {
   order: 'Đơn hàng',
   shift: 'Ca làm việc',
   cash_movement: 'Phiếu thu/chi lẻ',
+  supplier: 'Nhà cung cấp',
+  purchase_order: 'Phiếu nhập hàng',
+  ingredient: 'Nguyên liệu',
+  stocktake: 'Phiếu kiểm kho',
 };
+
+export const PO_STATUS_META: Record<PoStatus, { label: string; badgeClass: string }> = {
+  draft: { label: 'Nháp', badgeClass: 'bg-slate-100 text-slate-700 ring-1 ring-slate-200' },
+  received: { label: 'Đã nhập kho', badgeClass: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200' },
+  cancelled: { label: 'Đã hủy', badgeClass: 'bg-rose-50 text-rose-700 ring-1 ring-rose-200' },
+};
+
+export const PO_PAYMENT_STATUS_META: Record<PoPaymentStatus, { label: string; badgeClass: string }> = {
+  unpaid: { label: 'Chưa trả', badgeClass: 'bg-rose-50 text-rose-700 ring-1 ring-rose-200' },
+  partial: { label: 'Trả 1 phần', badgeClass: 'bg-amber-50 text-amber-800 ring-1 ring-amber-200' },
+  paid: { label: 'Đã trả đủ', badgeClass: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200' },
+};
+
+export const INV_TX_TYPE_META: Record<InventoryTxType, { label: string; badgeClass: string }> = {
+  purchase_in: { label: 'Nhập kho (PO)', badgeClass: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200' },
+  sale_deduct: { label: 'Trừ bán hàng', badgeClass: 'bg-sky-50 text-sky-700 ring-1 ring-sky-200' },
+  refund_restore: { label: 'Hoàn kho HĐ', badgeClass: 'bg-teal-50 text-teal-700 ring-1 ring-teal-200' },
+  waste_out: { label: 'Xuất hủy / hao hụt', badgeClass: 'bg-rose-50 text-rose-700 ring-1 ring-rose-200' },
+  stocktake_adjust: { label: 'Điều chỉnh kiểm kho', badgeClass: 'bg-violet-50 text-violet-700 ring-1 ring-violet-200' },
+  manual_adjust: { label: 'Điều chỉnh tay', badgeClass: 'bg-amber-50 text-amber-800 ring-1 ring-amber-200' },
+};
+
+export const FUND_SOURCE_LABELS: Record<FundSource, string> = {
+  cash_drawer: 'Két tiền mặt tại quầy',
+  main_cash: 'Quỹ tiền mặt tổng (Chủ quán)',
+  bank_account: 'Tài khoản ngân hàng',
+};
+
+export function formatQty(qty: number): string {
+  return new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 3 }).format(qty);
+}
+
+export function formatWac(wac: number): string {
+  return new Intl.NumberFormat('vi-VN', {
+    minimumFractionDigits: wac > 0 && wac < 100 ? 1 : 0,
+    maximumFractionDigits: 2,
+  }).format(wac);
+}
 
 export const VND_DENOMINATIONS = [
   500_000, 200_000, 100_000, 50_000, 20_000, 10_000, 5_000, 2_000, 1_000,

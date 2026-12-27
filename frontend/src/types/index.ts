@@ -70,6 +70,10 @@ export interface OverviewResponse {
   open_tables_count?: number | null;
   active_products_count?: number | null;
   current_cash_balance?: number | null;
+  // Phase 3 additions (admin/manager)
+  low_stock_count?: number | null;
+  expiring_batches_count?: number | null;
+  unpaid_payables_total?: number | null;
 }
 
 export interface CreateUserPayload {
@@ -598,4 +602,384 @@ export interface ListShiftsParams {
   status?: ShiftStatus | '';
   page?: number;
   page_size?: number;
+}
+
+// =====================================================================
+// Phase 3: Inventory, WAC/BOM Cost Engine, Suppliers & Payables
+// =====================================================================
+
+export type PoStatus = 'draft' | 'received' | 'cancelled';
+export type PoPaymentStatus = 'unpaid' | 'partial' | 'paid';
+export type FundSource = 'cash_drawer' | 'main_cash' | 'bank_account';
+export type InventoryTxType =
+  | 'purchase_in'
+  | 'sale_deduct'
+  | 'refund_restore'
+  | 'waste_out'
+  | 'stocktake_adjust'
+  | 'manual_adjust';
+
+export interface Supplier {
+  id: string;
+  code: string;
+  name: string;
+  contact_name: string;
+  phone: string;
+  email: string;
+  address: string;
+  bank_bin: string;
+  bank_account_no: string;
+  bank_account_name: string;
+  payment_term_days: number;
+  notes: string;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SupplierIngredient {
+  supplier_id: string;
+  ingredient_id: string;
+  ingredient_sku: string;
+  ingredient_name: string;
+  purchase_unit: string;
+  base_unit: string;
+  conversion_factor: number;
+  last_unit_price: number;
+  lead_time_days: number;
+  notes: string;
+  updated_at: string;
+}
+
+export interface SupplierDetail extends Supplier {
+  ingredients: SupplierIngredient[];
+  total_orders_count: number;
+  unpaid_po_count: number;
+  overdue_po_count: number;
+  total_purchased_amount: number;
+  total_paid_amount: number;
+  outstanding_balance: number;
+}
+
+export interface SaveSupplierPayload {
+  code: string;
+  name: string;
+  contact_name?: string;
+  phone?: string;
+  email?: string;
+  address?: string;
+  bank_bin?: string;
+  bank_account_no?: string;
+  bank_account_name?: string;
+  payment_term_days?: number;
+  notes?: string;
+  is_active?: boolean;
+}
+
+export interface SupplierPayableItem {
+  supplier_id: string;
+  supplier_code: string;
+  supplier_name: string;
+  bank_bin: string;
+  bank_account_no: string;
+  bank_account_name: string;
+  payment_term_days: number;
+  total_po_count: number;
+  unpaid_po_count: number;
+  overdue_po_count: number;
+  total_amount: number;
+  paid_amount: number;
+  outstanding_balance: number;
+  overdue_amount: number;
+  earliest_due_date: string | null;
+}
+
+export interface PayablesSummaryResponse {
+  today: string;
+  total_outstanding: number;
+  total_overdue: number;
+  total_unpaid_po_count: number;
+  total_overdue_po_count: number;
+  suppliers: SupplierPayableItem[];
+}
+
+export interface Ingredient {
+  id: string;
+  sku: string;
+  name: string;
+  category: string;
+  base_unit: string;
+  purchase_unit: string;
+  conversion_factor: number;
+  current_stock: number;
+  min_stock: number;
+  weighted_avg_cost: number;
+  last_purchase_price: number;
+  is_active: boolean;
+  is_low_stock: boolean;
+  is_negative_stock: boolean;
+  stock_in_purchase_unit: number;
+  stock_value: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SaveIngredientPayload {
+  sku: string;
+  name: string;
+  category?: string;
+  base_unit: string;
+  purchase_unit: string;
+  conversion_factor: number;
+  current_stock?: number;
+  min_stock?: number;
+  weighted_avg_cost?: number;
+  last_purchase_price?: number;
+  is_active?: boolean;
+}
+
+export interface PurchaseOrderRow {
+  id: string;
+  po_number: string;
+  supplier_id: string;
+  supplier_code: string;
+  supplier_name: string;
+  supplier_bank_bin: string;
+  supplier_bank_account_no: string;
+  supplier_bank_account_name: string;
+  status: PoStatus;
+  payment_status: PoPaymentStatus;
+  subtotal: number;
+  discount_amount: number;
+  vat_amount: number;
+  total_amount: number;
+  paid_amount: number;
+  remaining_amount: number;
+  is_overdue: boolean;
+  due_date: string | null;
+  received_at: string | null;
+  notes: string;
+  created_by: string | null;
+  created_by_name: string | null;
+  received_by: string | null;
+  received_by_name: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PurchaseOrderListItem extends PurchaseOrderRow {
+  item_count: number;
+}
+
+export interface PurchaseOrderListResponse {
+  items: PurchaseOrderListItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface PurchaseOrderItem {
+  id: string;
+  purchase_order_id: string;
+  ingredient_id: string;
+  ingredient_sku: string;
+  ingredient_name: string;
+  purchase_unit: string;
+  base_unit: string;
+  quantity_in_purchase_unit: number;
+  conversion_factor_snapshot: number;
+  base_quantity: number;
+  unit_price: number;
+  line_total: number;
+  batch_number: string;
+  expiry_date: string | null;
+}
+
+export interface SupplierPayment {
+  id: string;
+  purchase_order_id: string;
+  supplier_id: string;
+  amount: number;
+  payment_method: PaymentMethod;
+  fund_source: FundSource;
+  reference_code: string;
+  note: string;
+  paid_by: string | null;
+  paid_by_name: string | null;
+  paid_at: string;
+}
+
+export interface PurchaseOrderDetail extends PurchaseOrderRow {
+  items: PurchaseOrderItem[];
+  payments: SupplierPayment[];
+}
+
+export interface CreatePurchaseOrderPayload {
+  supplier_id: string;
+  discount_amount?: number;
+  vat_amount?: number;
+  due_date?: string | null;
+  notes?: string;
+  items: {
+    ingredient_id: string;
+    quantity_in_purchase_unit: number;
+    unit_price: number;
+    batch_number?: string;
+    expiry_date?: string | null;
+  }[];
+}
+
+export interface InventoryTransaction {
+  id: string;
+  ingredient_id: string;
+  ingredient_sku: string;
+  ingredient_name: string;
+  base_unit: string;
+  tx_type: InventoryTxType;
+  quantity_delta: number;
+  stock_after: number;
+  unit_cost_at_tx: number;
+  total_cost: number;
+  reference_type: string;
+  reference_id: string | null;
+  note: string;
+  created_by: string | null;
+  created_by_name: string | null;
+  created_at: string;
+}
+
+export interface InventoryTransactionListResponse {
+  items: InventoryTransaction[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface ExpiringBatchItem {
+  po_item_id: string;
+  purchase_order_id: string;
+  po_number: string;
+  ingredient_id: string;
+  ingredient_sku: string;
+  ingredient_name: string;
+  batch_number: string;
+  expiry_date: string;
+  base_quantity: number;
+  base_unit: string;
+  days_remaining: number;
+}
+
+export interface InventoryAlertsResponse {
+  today: string;
+  low_stock_count: number;
+  negative_stock_count: number;
+  expiring_count: number;
+  low_stock_items: Ingredient[];
+  expiring_batches: ExpiringBatchItem[];
+}
+
+export interface StocktakeRow {
+  id: string;
+  stocktake_code: string;
+  status: string;
+  note: string;
+  total_variance_value: number;
+  created_by: string | null;
+  created_by_name: string | null;
+  created_at: string;
+}
+
+export interface StocktakeItem {
+  id: string;
+  stocktake_id: string;
+  ingredient_id: string;
+  ingredient_sku: string;
+  ingredient_name: string;
+  base_unit: string;
+  theoretical_stock: number;
+  actual_stock: number;
+  variance_qty: number;
+  unit_cost_snapshot: number;
+  variance_value: number;
+  note: string;
+}
+
+export interface StocktakeDetail extends StocktakeRow {
+  items: StocktakeItem[];
+}
+
+export interface RecipeLineView {
+  id: string;
+  ingredient_id: string;
+  ingredient_sku: string;
+  ingredient_name: string;
+  base_unit: string;
+  weighted_avg_cost: number;
+  current_stock: number;
+  quantity_required: number;
+  line_cost: number;
+  notes: string;
+}
+
+export interface RecipeGroupView {
+  variant_id: string | null;
+  variant_name: string;
+  uses_fallback: boolean;
+  selling_price: number;
+  estimated_cogs: number;
+  gross_profit: number;
+  food_cost_percent: number;
+  high_cost_warning: boolean;
+  lines: RecipeLineView[];
+}
+
+export interface ProductRecipesResponse {
+  product_id: string;
+  product_sku: string;
+  product_name: string;
+  category_name: string;
+  base_price: number;
+  threshold_percent: number;
+  default_recipe: RecipeGroupView;
+  variant_recipes: RecipeGroupView[];
+}
+
+export interface MenuCostAnalysisItem {
+  product_id: string;
+  product_sku: string;
+  product_name: string;
+  category_name: string;
+  status: ProductStatus;
+  has_recipe: boolean;
+  selling_price: number;
+  estimated_cogs: number;
+  gross_profit: number;
+  food_cost_percent: number;
+  high_cost_warning: boolean;
+  ingredient_count: number;
+}
+
+export interface TheoreticalVsActualSummary {
+  total_sales_revenue: number;
+  total_snapshot_cogs: number;
+  total_waste_cost: number;
+  total_stocktake_variance_cost: number;
+  actual_total_cost: number;
+  variance_amount: number;
+  gross_profit_snapshot: number;
+  actual_gross_profit: number;
+  snapshot_food_cost_percent: number;
+  actual_food_cost_percent: number;
+}
+
+export interface RecipesCostAnalysisResponse {
+  threshold_percent: number;
+  total_products: number;
+  products_with_recipe: number;
+  high_cost_count: number;
+  average_food_cost_percent: number;
+  items: MenuCostAnalysisItem[];
+  theoretical_vs_actual: TheoreticalVsActualSummary;
 }

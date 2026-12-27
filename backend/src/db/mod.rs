@@ -1,11 +1,14 @@
 pub mod audit;
 pub mod cash_ledger;
 pub mod dashboard;
+pub mod inventory;
 pub mod kds;
 pub mod menu;
 pub mod orders;
+pub mod recipes;
 pub mod settings;
 pub mod shifts;
+pub mod suppliers;
 pub mod tables;
 pub mod time;
 pub mod users;
@@ -100,8 +103,9 @@ impl DbPool {
         let seeded_settings = self.seed_default_settings_if_empty(default_timezone).await?;
         let seeded_menu = self.seed_demo_menu_if_empty().await?;
         let seeded_tables = self.seed_demo_zones_tables_if_empty().await?;
+        let seeded_phase3 = self.seed_demo_phase3_if_empty(default_timezone).await?;
 
-        if seeded_users || seeded_settings || seeded_menu || seeded_tables {
+        if seeded_users || seeded_settings || seeded_menu || seeded_tables || seeded_phase3 {
             self.record_audit_log(crate::models::NewAuditLog {
                 user_id: None,
                 action: "system.seed".to_string(),
@@ -112,6 +116,7 @@ impl DbPool {
                     "seeded_settings": seeded_settings,
                     "seeded_menu": seeded_menu,
                     "seeded_tables": seeded_tables,
+                    "seeded_phase3": seeded_phase3,
                     "timezone": default_timezone,
                 }),
             })

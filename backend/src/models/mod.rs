@@ -1,5 +1,6 @@
 pub mod audit;
 pub mod common;
+pub mod inventory;
 pub mod kds;
 pub mod menu;
 pub mod order;
@@ -10,6 +11,23 @@ pub mod user;
 
 pub use audit::{AuditLogEntry, AuditLogListResponse, AuditLogQuery, NewAuditLog};
 pub use common::{HealthResponse, OverviewResponse};
+pub use inventory::{
+    CancelPurchaseOrderRequest, CreateIngredientRequest, CreatePurchaseOrderRequest,
+    CreateStocktakeRequest, CreateSupplierPaymentRequest, CreateSupplierRequest,
+    CreateWasteRequest, CreateWasteResponse, ExpiringBatchItem, HIGH_FOOD_COST_THRESHOLD_PERCENT,
+    IngredientRow, IngredientView, InventoryAlertsResponse, InventoryTransactionListResponse,
+    InventoryTransactionRow, ListIngredientsQuery, ListInventoryTransactionsQuery,
+    ListPurchaseOrdersQuery, ListSuppliersQuery, MenuCostAnalysisItem, PayablesSummaryResponse,
+    ProductRecipesResponse, PurchaseOrderDetail, PurchaseOrderItemRow, PurchaseOrderListItem,
+    PurchaseOrderListResponse, PurchaseOrderRow, ReceivePurchaseOrderRequest, RecipeGroupView,
+    RecipeLineInput, RecipeLineRow, RecipeLineView, RecipesCostAnalysisResponse, StocktakeDetail,
+    StocktakeItemRow, StocktakeRow, Supplier, SupplierDetail, SupplierIngredientInput,
+    SupplierIngredientRow, SupplierPayableItem, SupplierPaymentRow, TheoreticalVsActualSummary,
+    UpdateIngredientRequest, UpdateProductRecipesRequest, UpdateSupplierIngredientsRequest,
+    UpdateSupplierRequest, compute_food_cost_metrics, compute_wac, round_pct_1dp, round_qty_3dp,
+    round_wac_4dp, validate_fund_source, validate_inv_tx_type, validate_po_payment_status,
+    validate_po_status,
+};
 pub use kds::{
     KdsOrderCard, KdsOrderHeaderRow, KdsOrderItem, KdsOrderItemRow, KdsQueueQuery,
     KdsStreamQuery, UpdateKitchenStatusRequest, derive_overall_kitchen_status,

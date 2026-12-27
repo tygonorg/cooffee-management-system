@@ -87,6 +87,20 @@ pub async fn overview(
             (None, None, None, None)
         };
 
+    // Phase 3 operational metrics (admin/manager only)
+    let (low_stock_count, expiring_batches_count, unpaid_payables_total) =
+        if auth.role().is_management() {
+            let alerts = state.db.get_inventory_alerts(&store.timezone).await?;
+            let payables = state.db.get_payables_summary(&store.timezone).await?;
+            (
+                Some(alerts.low_stock_count),
+                Some(alerts.expiring_count),
+                Some(payables.total_outstanding),
+            )
+        } else {
+            (None, None, None)
+        };
+
     Ok(Json(OverviewResponse {
         current_user: auth.user,
         store,
@@ -103,6 +117,9 @@ pub async fn overview(
         open_tables_count: Some(open_tables_count),
         active_products_count: Some(active_products_count),
         current_cash_balance,
+        low_stock_count,
+        expiring_batches_count,
+        unpaid_payables_total,
     }))
 }
 

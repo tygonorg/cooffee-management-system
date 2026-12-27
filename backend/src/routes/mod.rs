@@ -2,11 +2,14 @@ pub mod audit;
 pub mod auth;
 pub mod cash_ledger;
 pub mod health;
+pub mod inventory;
 pub mod kds;
 pub mod menu;
 pub mod orders;
+pub mod recipes;
 pub mod settings;
 pub mod shifts;
+pub mod suppliers;
 pub mod tables;
 pub mod users;
 
@@ -154,7 +157,65 @@ pub fn create_router(db: DbPool, config: Config) -> Router {
         .route("/shifts/open", post(shifts::open_shift))
         .route("/shifts/current/movements", post(shifts::create_movement))
         .route("/shifts/current/close", post(shifts::close_shift))
-        .route("/shifts/{id}", get(shifts::get_shift));
+        .route("/shifts/{id}", get(shifts::get_shift))
+        // Phase 3: Suppliers, Purchase Orders & Payables
+        .route(
+            "/suppliers",
+            get(suppliers::list_suppliers).post(suppliers::create_supplier),
+        )
+        .route("/suppliers/payables-summary", get(suppliers::payables_summary))
+        .route(
+            "/suppliers/{id}",
+            get(suppliers::get_supplier)
+                .put(suppliers::update_supplier)
+                .patch(suppliers::update_supplier),
+        )
+        .route(
+            "/suppliers/{id}/ingredients",
+            put(suppliers::update_supplier_ingredients),
+        )
+        .route(
+            "/purchase-orders",
+            get(suppliers::list_purchase_orders).post(suppliers::create_purchase_order),
+        )
+        .route("/purchase-orders/{id}", get(suppliers::get_purchase_order))
+        .route(
+            "/purchase-orders/{id}/receive",
+            post(suppliers::receive_purchase_order),
+        )
+        .route(
+            "/purchase-orders/{id}/cancel",
+            post(suppliers::cancel_purchase_order),
+        )
+        .route(
+            "/purchase-orders/{id}/payments",
+            post(suppliers::create_supplier_payment),
+        )
+        // Phase 3: Ingredients, Waste, Stocktakes & Alerts
+        .route(
+            "/ingredients",
+            get(inventory::list_ingredients).post(inventory::create_ingredient),
+        )
+        .route(
+            "/ingredients/{id}",
+            get(inventory::get_ingredient)
+                .put(inventory::update_ingredient)
+                .patch(inventory::update_ingredient),
+        )
+        .route("/inventory/waste", post(inventory::create_waste))
+        .route("/inventory/transactions", get(inventory::list_transactions))
+        .route("/inventory/alerts", get(inventory::get_alerts))
+        .route(
+            "/stocktakes",
+            get(inventory::list_stocktakes).post(inventory::create_stocktake),
+        )
+        .route("/stocktakes/{id}", get(inventory::get_stocktake))
+        // Phase 3: Recipes (BOM) & Cost Analysis
+        .route(
+            "/products/{id}/recipes",
+            get(recipes::get_product_recipes).put(recipes::update_product_recipes),
+        )
+        .route("/recipes/cost-analysis", get(recipes::cost_analysis));
 
     Router::new()
         .nest("/api", api_routes)

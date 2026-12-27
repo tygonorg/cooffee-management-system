@@ -305,6 +305,8 @@ pub struct CancelOrderRequest {
 #[derive(Debug, Deserialize)]
 pub struct RefundOrderRequest {
     pub reason: String,
+    #[serde(default)]
+    pub restore_inventory: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Default)]

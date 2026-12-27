@@ -11,6 +11,8 @@ import { MenuPage } from './pages/MenuPage';
 import { OrdersPage } from './pages/OrdersPage';
 import { KdsPage } from './pages/KdsPage';
 import { ShiftsPage } from './pages/ShiftsPage';
+import { InventoryPage } from './pages/InventoryPage';
+import { SuppliersPage } from './pages/SuppliersPage';
 import { UsersPage } from './pages/UsersPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { AuditLogsPage } from './pages/AuditLogsPage';
@@ -106,6 +108,28 @@ export function App() {
                 <ProtectedRoute allowedRoles={['admin', 'manager', 'cashier']}>
                   <AdminLayout>
                     <ShiftsPage />
+                  </AdminLayout>
+                </ProtectedRoute>
+              }
+            />
+
+            <Route
+              path="/inventory"
+              element={
+                <ProtectedRoute allowedRoles={['admin', 'manager', 'barista', 'cashier']}>
+                  <AdminLayout>
+                    <InventoryPage />
+                  </AdminLayout>
+                </ProtectedRoute>
+              }
+            />
+
+            <Route
+              path="/suppliers"
+              element={
+                <ProtectedRoute allowedRoles={['admin', 'manager']}>
+                  <AdminLayout>
+                    <SuppliersPage />
                   </AdminLayout>
                 </ProtectedRoute>
               }

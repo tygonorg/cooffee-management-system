@@ -2,14 +2,17 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowRight,
   CheckCircle2,
   Coffee,
   Grid2x2,
   Loader2,
+  Package,
   Receipt,
   ShoppingCart,
   TrendingUp,
+  Truck,
   Wallet,
 } from 'lucide-react';
 import {
@@ -94,7 +97,7 @@ export function OverviewPage() {
           <div>
             <span className="inline-flex items-center gap-1.5 rounded-full bg-roast-500/20 px-3 py-1 text-xs font-semibold text-roast-300 ring-1 ring-roast-400/30">
               <CheckCircle2 className="h-3.5 w-3.5" />
-              Phase 1 MVP đã hoạt động
+              Phase 3 — POS, KDS, Ca &amp; Kho/WAC/NCC đã sẵn sàng
             </span>
             <h2 className="mt-3 text-2xl font-bold tracking-tight sm:text-3xl">
               Xin chào, {data.current_user.full_name}
@@ -116,6 +119,73 @@ export function OverviewPage() {
           </div>
         </div>
       </section>
+
+      {/* Phase 3 Alerts Banner for Admin/Manager */}
+      {user &&
+        (user.role === 'admin' || user.role === 'manager') &&
+        ((data.low_stock_count ?? 0) > 0 ||
+          (data.expiring_batches_count ?? 0) > 0 ||
+          (data.unpaid_payables_total ?? 0) > 0) && (
+          <section className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            {((data.low_stock_count ?? 0) > 0 || (data.expiring_batches_count ?? 0) > 0) && (
+              <Link
+                to="/inventory"
+                className="flex items-center justify-between gap-4 rounded-2xl border border-amber-300 bg-amber-50 px-5 py-4 text-amber-950 transition hover:border-amber-400 hover:bg-amber-100/70"
+              >
+                <div className="flex items-center gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500 text-white">
+                    <AlertTriangle className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <p className="text-sm font-bold">
+                      Cảnh báo kho nguyên liệu
+                    </p>
+                    <p className="text-xs text-amber-900">
+                      {(data.low_stock_count ?? 0) > 0
+                        ? `${data.low_stock_count} nguyên liệu sắp hết / tồn âm`
+                        : ''}
+                      {(data.low_stock_count ?? 0) > 0 && (data.expiring_batches_count ?? 0) > 0
+                        ? ' · '
+                        : ''}
+                      {(data.expiring_batches_count ?? 0) > 0
+                        ? `${data.expiring_batches_count} lô sắp hết hạn (14 ngày)`
+                        : ''}
+                    </p>
+                  </div>
+                </div>
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-white px-3 py-1.5 text-xs font-bold text-amber-900 ring-1 ring-amber-300">
+                  <Package className="h-3.5 w-3.5" />
+                  Mở Kho
+                </span>
+              </Link>
+            )}
+            {(data.unpaid_payables_total ?? 0) > 0 && (
+              <Link
+                to="/suppliers"
+                className="flex items-center justify-between gap-4 rounded-2xl border border-roast-300 bg-roast-50 px-5 py-4 text-roast-950 transition hover:border-roast-400 hover:bg-roast-100/70"
+              >
+                <div className="flex items-center gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-roast-600 text-white">
+                    <Truck className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <p className="text-sm font-bold">Công nợ Nhà cung cấp cần theo dõi</p>
+                    <p className="text-xs text-roast-800">
+                      Tổng phải trả:{' '}
+                      <strong className="tabular-nums">
+                        {formatVnd(data.unpaid_payables_total ?? 0)}
+                      </strong>
+                    </p>
+                  </div>
+                </div>
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-white px-3 py-1.5 text-xs font-bold text-roast-900 ring-1 ring-roast-300">
+                  Trả nợ NCC
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </span>
+              </Link>
+            )}
+          </section>
+        )}
 
       {/* KPI Cards */}
       {canViewSales ? (

@@ -1974,3 +1974,469 @@ async fn phase2_shift_full_lifecycle_denominations_and_pin_handover_work() {
     assert_eq!(zreport["cash_ledger_entries"].as_array().unwrap().len(), 3);
     assert_eq!(zreport["cash_movements"].as_array().unwrap().len(), 3);
 }
+
+#[tokio::test]
+async fn phase3_suppliers_po_wac_and_payables_work() {
+    let (app, _db) = setup_app().await;
+    let admin_token = login_with_password(&app, "admin", "admin123").await;
+    let manager_token = login_with_password(&app, "manager", "manager123").await;
+    let cashier_token = login_with_password(&app, "cashier", "cashier123").await;
+    let barista_token = login_with_password(&app, "barista", "barista123").await;
+
+    // RBAC: cashier & barista cannot access suppliers or purchase orders
+    for tok in [&cashier_token, &barista_token] {
+        let (st, _) = send_json(&app, Method::GET, "/api/suppliers", Some(tok), None).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        let (st, _) = send_json(&app, Method::GET, "/api/purchase-orders", Some(tok), None).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        let (st, _) = send_json(
+            &app,
+            Method::POST,
+            "/api/ingredients",
+            Some(tok),
+            Some(json!({
+                "sku": "NL-RBAC",
+                "name": "RBAC Check",
+                "base_unit": "g",
+                "purchase_unit": "kg",
+                "conversion_factor": 1000.0
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        let (st, _) = send_json(&app, Method::GET, "/api/recipes/cost-analysis", Some(tok), None).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+    }
+
+    // RBAC: cashier & barista CAN read ingredients & low stock alerts
+    let (st, ings) = send_json(&app, Method::GET, "/api/ingredients", Some(&barista_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(ings.as_array().unwrap().len() >= 12);
+    let (st, _) = send_json(&app, Method::GET, "/api/inventory/alerts", Some(&cashier_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Create supplier & test supplier_ingredients price list
+    let (st, sup) = send_json(
+        &app,
+        Method::POST,
+        "/api/suppliers",
+        Some(&admin_token),
+        Some(json!({
+            "code": "NCC-TEST",
+            "name": "Nhà Cung Cấp Rang Xay Test",
+            "contact_name": "Anh Test",
+            "phone": "0988777666",
+            "bank_bin": "970422",
+            "bank_account_no": "1234567890",
+            "bank_account_name": "NCC TEST",
+            "payment_term_days": 10
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "create supplier failed: {:?}", sup);
+    let sup_id = sup["id"].as_str().unwrap().to_string();
+
+    // Duplicate supplier code -> 409
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/suppliers",
+        Some(&admin_token),
+        Some(json!({ "code": "ncc-test", "name": "Trùng mã" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    // Create fresh ingredient: 1000g @ 200 VND/g (200_000 VND/kg)
+    let (st, ing) = send_json(
+        &app,
+        Method::POST,
+        "/api/ingredients",
+        Some(&manager_token),
+        Some(json!({
+            "sku": "NL-WAC-TEST",
+            "name": "Hạt Test WAC",
+            "category": "Cà phê",
+            "base_unit": "g",
+            "purchase_unit": "kg",
+            "conversion_factor": 1000.0,
+            "current_stock": 1000.0,
+            "min_stock": 500.0,
+            "weighted_avg_cost": 200.0,
+            "last_purchase_price": 200000
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let ing_id = ing["id"].as_str().unwrap().to_string();
+
+    // Update supplier ingredients price list
+    let (st, sup_detail) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/suppliers/{}/ingredients", sup_id),
+        Some(&admin_token),
+        Some(json!({
+            "items": [{
+                "ingredient_id": ing_id,
+                "last_unit_price": 200000,
+                "lead_time_days": 2,
+                "notes": "Giao sáng"
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(sup_detail["ingredients"].as_array().unwrap().len(), 1);
+
+    // Create PO: 1 kg @ 320,000 VND/kg -> incoming 1000g @ 320 VND/g
+    // Expected WAC = (1000*200 + 1000*320) / 2000 = 260.0 VND/g
+    let (st, po) = send_json(
+        &app,
+        Method::POST,
+        "/api/purchase-orders",
+        Some(&manager_token),
+        Some(json!({
+            "supplier_id": sup_id,
+            "discount_amount": 0,
+            "vat_amount": 0,
+            "notes": "Nhập lô test WAC",
+            "items": [{
+                "ingredient_id": ing_id,
+                "quantity_in_purchase_unit": 1.0,
+                "unit_price": 320000,
+                "batch_number": "LOT-001",
+                "expiry_date": "2026-12-31"
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "create po failed: {:?}", po);
+    assert!(po["po_number"].as_str().unwrap().starts_with("PN-"));
+    assert_eq!(po["status"], "draft");
+    assert_eq!(po["total_amount"], 320_000);
+    let po_id = po["id"].as_str().unwrap().to_string();
+
+    // Receive PO -> stock 2000g, WAC 260.0, payment_status unpaid, due_date set
+    let (st, received) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/purchase-orders/{}/receive", po_id),
+        Some(&admin_token),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "receive po failed: {:?}", received);
+    assert_eq!(received["status"], "received");
+    assert_eq!(received["payment_status"], "unpaid");
+    assert!(received["due_date"].is_string());
+
+    let (st, ing_after) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/ingredients/{}", ing_id),
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!((ing_after["current_stock"].as_f64().unwrap() - 2000.0).abs() < 1e-6);
+    assert!((ing_after["weighted_avg_cost"].as_f64().unwrap() - 260.0).abs() < 1e-4);
+    assert_eq!(ing_after["last_purchase_price"], 320_000);
+
+    // Double receive rejected -> 400
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/purchase-orders/{}/receive", po_id),
+        Some(&admin_token),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Overpayment rejected -> 400
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/purchase-orders/{}/payments", po_id),
+        Some(&admin_token),
+        Some(json!({
+            "amount": 320_001,
+            "payment_method": "bank_transfer",
+            "fund_source": "bank_account"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Partial payment 120,000 -> status partial, remaining 200,000
+    let (st, po_p1) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/purchase-orders/{}/payments", po_id),
+        Some(&admin_token),
+        Some(json!({
+            "amount": 120_000,
+            "payment_method": "cash",
+            "fund_source": "main_cash",
+            "note": "Trả đợt 1"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(po_p1["paid_amount"], 120_000);
+    assert_eq!(po_p1["payment_status"], "partial");
+    assert_eq!(po_p1["remaining_amount"], 200_000);
+
+    // Payables summary reflects 200,000 remaining
+    let (st, payables) = send_json(
+        &app,
+        Method::GET,
+        "/api/suppliers/payables-summary",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(payables["total_outstanding"], 200_000);
+
+    // Final payment 200,000 -> status paid
+    let (st, po_p2) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/purchase-orders/{}/payments", po_id),
+        Some(&admin_token),
+        Some(json!({
+            "amount": 200_000,
+            "payment_method": "bank_transfer",
+            "fund_source": "bank_account",
+            "reference_code": "FT-999"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(po_p2["paid_amount"], 320_000);
+    assert_eq!(po_p2["payment_status"], "paid");
+    assert_eq!(po_p2["remaining_amount"], 0);
+
+    // Cancel draft PO works; cancel received PO rejected
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/purchase-orders/{}/cancel", po_id),
+        Some(&admin_token),
+        Some(json!({ "reason": "Không hủy được" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, draft_po) = send_json(
+        &app,
+        Method::POST,
+        "/api/purchase-orders",
+        Some(&admin_token),
+        Some(json!({
+            "supplier_id": sup_id,
+            "items": [{
+                "ingredient_id": ing_id,
+                "quantity_in_purchase_unit": 1.0,
+                "unit_price": 250000
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let draft_id = draft_po["id"].as_str().unwrap();
+    let (st, cancelled) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/purchase-orders/{}/cancel", draft_id),
+        Some(&admin_token),
+        Some(json!({ "reason": "Đặt nhầm SL" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(cancelled["status"], "cancelled");
+
+    // Verify expiring batch shows up in alerts (2026-12-31 is within 14 days of 2026-12-27)
+    let (st, alerts) = send_json(&app, Method::GET, "/api/inventory/alerts", Some(&admin_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(alerts["expiring_batches"].as_array().unwrap().iter().any(|b| b["batch_number"] == "LOT-001"));
+}
+
+#[tokio::test]
+async fn phase3_bom_snapshot_deduct_refund_waste_stocktake_and_negative_stock_work() {
+    let (app, _db) = setup_app().await;
+    let admin_token = login_with_password(&app, "admin", "admin123").await;
+    let manager_token = login_with_password(&app, "manager", "manager123").await;
+    let cashier_token = login_with_password(&app, "cashier", "cashier123").await;
+
+    // Fetch supplier, products, ingredients
+    let (_, sups) = send_json(&app, Method::GET, "/api/suppliers", Some(&admin_token), None).await;
+    let sup_id = sups[0]["id"].as_str().unwrap().to_string();
+
+    let (_, menu) = send_json(&app, Method::GET, "/api/menu/pos", Some(&cashier_token), None).await;
+    let cf01 = menu["products"].as_array().unwrap().iter().find(|p| p["sku"] == "CF01").unwrap();
+    let cf01_id = cf01["id"].as_str().unwrap().to_string();
+    let cf01_price = cf01["base_price"].as_i64().unwrap();
+
+    // Create dedicated ingredient with small stock (25g) @ 500 VND/g -> 1 cup using 20g costs 10,000 VND
+    // For CF01 (29,000 VND): 10,000 / 29,000 = 34.5% (no warning); let's use 22g -> 11,000 / 29,000 = 37.9% (> 35% warning!)
+    let (st, ing) = send_json(
+        &app,
+        Method::POST,
+        "/api/ingredients",
+        Some(&admin_token),
+        Some(json!({
+            "sku": "NL-BOM-TEST",
+            "name": "Cà phê BOM Test",
+            "category": "Cà phê",
+            "base_unit": "g",
+            "purchase_unit": "kg",
+            "conversion_factor": 1000.0,
+            "current_stock": 25.0,
+            "min_stock": 10.0,
+            "weighted_avg_cost": 500.0,
+            "last_purchase_price": 500000
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let ing_id = ing["id"].as_str().unwrap().to_string();
+
+    // Set default BOM for CF01: 22g -> estimated_cogs = 11,000 VND (> 35% warning)
+    let (st, recipe_res) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/products/{}/recipes", cf01_id),
+        Some(&admin_token),
+        Some(json!({
+            "variant_id": null,
+            "lines": [{ "ingredient_id": ing_id, "quantity_required": 22.0 }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(recipe_res["default_recipe"]["estimated_cogs"], 11_000);
+    assert_eq!(recipe_res["default_recipe"]["gross_profit"], cf01_price - 11_000);
+    assert_eq!(recipe_res["default_recipe"]["high_cost_warning"], true);
+
+    // Sell 2 cups of CF01 (needs 44g, stock only 25g -> MUST SUCCEED and go negative to -19g!)
+    let (_, settings) = send_json(&app, Method::GET, "/api/settings", Some(&cashier_token), None).await;
+    let vat_pct = settings["vat_percent"].as_i64().unwrap();
+    let subtotal = cf01_price * 2;
+    let vat_amt = (subtotal * vat_pct + 50) / 100;
+    let total = subtotal + vat_amt;
+
+    let (st, order1) = send_json(
+        &app,
+        Method::POST,
+        "/api/orders",
+        Some(&cashier_token),
+        Some(json!({
+            "channel": "take_away",
+            "items": [{ "product_id": cf01_id, "quantity": 2 }],
+            "payments": [{ "method": "cash", "amount": total, "cash_received": total }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "negative stock sale must NOT be blocked: {:?}", order1);
+    assert_eq!(order1["items"][0]["unit_cost_snapshot"], 11_000);
+    let order1_id = order1["id"].as_str().unwrap().to_string();
+
+    let (_, ing_neg) = send_json(&app, Method::GET, &format!("/api/ingredients/{}", ing_id), Some(&admin_token), None).await;
+    assert!((ing_neg["current_stock"].as_f64().unwrap() - (-19.0)).abs() < 1e-6);
+    assert_eq!(ing_neg["is_low_stock"], true);
+    assert_eq!(ing_neg["is_negative_stock"], true);
+
+    // Receive PO when old_stock <= 0 -> WAC MUST reset to incoming_unit_cost (800 VND/g)
+    let (st, po) = send_json(
+        &app,
+        Method::POST,
+        "/api/purchase-orders",
+        Some(&admin_token),
+        Some(json!({
+            "supplier_id": sup_id,
+            "items": [{
+                "ingredient_id": ing_id,
+                "quantity_in_purchase_unit": 1.0,
+                "unit_price": 800000
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/purchase-orders/{}/receive", po["id"].as_str().unwrap()),
+        Some(&admin_token),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (_, ing_after_po) = send_json(&app, Method::GET, &format!("/api/ingredients/{}", ing_id), Some(&admin_token), None).await;
+    assert!((ing_after_po["current_stock"].as_f64().unwrap() - 981.0).abs() < 1e-6);
+    assert!((ing_after_po["weighted_avg_cost"].as_f64().unwrap() - 800.0).abs() < 1e-4);
+
+    // Historical snapshot MUST remain fixed at 11,000 VND (not changed to 22*800 = 17,600)!
+    let (_, order1_reload) = send_json(&app, Method::GET, &format!("/api/orders/{}", order1_id), Some(&admin_token), None).await;
+    assert_eq!(order1_reload["items"][0]["unit_cost_snapshot"], 11_000);
+
+    // Refund order1 with restore_inventory = true -> +44g back -> 1025g
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/orders/{}/refund", order1_id),
+        Some(&manager_token),
+        Some(json!({ "reason": "Pha nhầm", "restore_inventory": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, ing_restored) = send_json(&app, Method::GET, &format!("/api/ingredients/{}", ing_id), Some(&admin_token), None).await;
+    assert!((ing_restored["current_stock"].as_f64().unwrap() - 1025.0).abs() < 1e-6);
+
+    // Waste 25g -> 1000g, waste cost = 25 * 800 = 20,000 VND
+    let (st, waste_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/inventory/waste",
+        Some(&manager_token),
+        Some(json!({
+            "ingredient_id": ing_id,
+            "quantity": 25.0,
+            "waste_type": "Pha hỏng",
+            "reason": "Trà/cà phê bị đổ"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(waste_res["transaction"]["tx_type"], "waste_out");
+    assert_eq!(waste_res["transaction"]["total_cost"], 20_000);
+    assert!((waste_res["ingredient"]["current_stock"].as_f64().unwrap() - 1000.0).abs() < 1e-6);
+
+    // Stocktake actual = 990g (variance = -10g, variance_value = -8,000 VND)
+    let (st, st_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/stocktakes",
+        Some(&admin_token),
+        Some(json!({
+            "note": "Kiểm kho cuối ngày",
+            "items": [{ "ingredient_id": ing_id, "actual_stock": 990.0, "note": "Hao hụt xay" }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert!(st_res["stocktake_code"].as_str().unwrap().starts_with("KK-"));
+    assert_eq!(st_res["total_variance_value"], -8_000);
+    assert!((st_res["items"][0]["variance_qty"].as_f64().unwrap() - (-10.0)).abs() < 1e-6);
+
+    // Cost analysis includes waste & stocktake variance
+    let (st, analysis) = send_json(&app, Method::GET, "/api/recipes/cost-analysis", Some(&admin_token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(analysis["theoretical_vs_actual"]["total_waste_cost"], 20_000);
+    assert_eq!(analysis["theoretical_vs_actual"]["total_stocktake_variance_cost"], 8_000);
+}

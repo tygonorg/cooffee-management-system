@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Edit2,
+  FlaskConical,
   Loader2,
   Plus,
   Search,
@@ -10,6 +11,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { useAuth } from '../contexts/AuthContext';
+import { RecipeBomModal } from '../components/RecipeBomModal';
 import type {
   Category,
   ModifierGroup,
@@ -75,6 +77,7 @@ export function MenuPage() {
   const [mRequired, setMRequired] = useState(false);
   const [mOrder, setMOrder] = useState(0);
   const [mOptions, setMOptions] = useState<ModifierOptionInput[]>([]);
+  const [bomProduct, setBomProduct] = useState<{ id: string; name: string } | null>(null);
 
   const { data: categories = [], isLoading: catsLoading } = useQuery({
     queryKey: ['categories'],
@@ -491,6 +494,17 @@ export function MenuPage() {
                                 }`}
                               >
                                 {p.status === 'available' ? 'Báo hết' : 'Mở bán'}
+                              </button>
+                            )}
+                            {canManage && (
+                              <button
+                                type="button"
+                                onClick={() => setBomProduct({ id: p.id, name: p.name })}
+                                className="inline-flex items-center gap-1 rounded-lg bg-roast-50 px-2.5 py-1 text-[11px] font-bold text-roast-800 ring-1 ring-roast-200 hover:bg-roast-100"
+                                title="Công thức định mức & Giá vốn (BOM)"
+                              >
+                                <FlaskConical className="h-3.5 w-3.5" />
+                                Công thức
                               </button>
                             )}
                             {canManage && (
@@ -1067,6 +1081,13 @@ export function MenuPage() {
           </form>
         </div>
       )}
+
+      <RecipeBomModal
+        productId={bomProduct?.id ?? null}
+        productName={bomProduct?.name}
+        onClose={() => setBomProduct(null)}
+        onSaved={refresh}
+      />
     </div>
   );
 }

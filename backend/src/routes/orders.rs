@@ -294,6 +294,7 @@ pub async fn refund_order(
 ) -> AppResult<Json<OrderDetail>> {
     auth.require_roles(&[UserRole::Admin, UserRole::Manager])?;
     let reason = payload.reason.trim().to_string();
+    let restore_inventory = payload.restore_inventory.unwrap_or(false);
     let (detail, refunded_cash) = state.db.refund_order(&id, payload, auth.id()).await?;
     state
         .db
@@ -307,6 +308,7 @@ pub async fn refund_order(
                 "reason": reason,
                 "total_amount": detail.order.total_amount,
                 "refunded_cash_amount": refunded_cash,
+                "restore_inventory": restore_inventory,
             }),
         })
         .await?;

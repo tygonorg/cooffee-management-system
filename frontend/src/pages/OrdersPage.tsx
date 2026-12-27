@@ -67,6 +67,7 @@ export function OrdersPage() {
     order: OrderDetail;
   } | null>(null);
   const [reasonText, setReasonText] = useState('');
+  const [restoreInventory, setRestoreInventory] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
   const { data: store } = useQuery({
@@ -128,12 +129,13 @@ export function OrdersPage() {
       if (reasonModal.mode === 'cancel') {
         return api.cancelOrder(reasonModal.order.id, reasonText);
       }
-      return api.refundOrder(reasonModal.order.id, reasonText);
+      return api.refundOrder(reasonModal.order.id, reasonText, restoreInventory);
     },
     onSuccess: (updated) => {
       setSelectedOrder(updated);
       setReasonModal(null);
       setReasonText('');
+      setRestoreInventory(false);
       setFeedback({
         kind: 'success',
         text:
@@ -142,6 +144,8 @@ export function OrdersPage() {
             : `Đã hủy đơn nháp ${updated.invoice_number}.`,
       });
       refresh();
+      void queryClient.invalidateQueries({ queryKey: ['ingredients'] });
+      void queryClient.invalidateQueries({ queryKey: ['inventory-alerts'] });
     },
     onError: (err) => {
       setFeedback({
@@ -627,6 +631,38 @@ export function OrdersPage() {
 
               <div className="space-y-4 lg:col-span-6">
                 {/* Cash Ledger Trace */}
+                {canRefund && selectedOrder.items.some((it) => it.unit_cost_snapshot > 0) && (
+                  <div className="rounded-2xl border border-roast-200 bg-roast-50/50 p-4">
+                    <h4 className="mb-2 text-xs font-bold tracking-wider text-roast-900 uppercase">
+                      Snapshot Giá vốn (COGS lúc bán)
+                    </h4>
+                    <div className="space-y-1 text-xs tabular-nums">
+                      {selectedOrder.items.map((it) => (
+                        <div key={it.id} className="flex justify-between">
+                          <span className="text-espresso-700">
+                            {it.quantity}× {it.product_name_snapshot}
+                            {it.variant_name_snapshot ? ` (${it.variant_name_snapshot})` : ''}
+                          </span>
+                          <span className="font-bold text-roast-800">
+                            {formatVnd(it.unit_cost_snapshot * it.quantity)} ({formatVnd(it.unit_cost_snapshot)}/ly)
+                          </span>
+                        </div>
+                      ))}
+                      <div className="mt-1 flex justify-between border-t border-roast-200 pt-1 font-extrabold text-roast-950">
+                        <span>Tổng COGS hóa đơn:</span>
+                        <span>
+                          {formatVnd(
+                            selectedOrder.items.reduce(
+                              (sum, it) => sum + it.unit_cost_snapshot * it.quantity,
+                              0,
+                            ),
+                          )}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 <div className="rounded-2xl border border-cream-200 bg-white p-4">
                   <h4 className="mb-2.5 text-xs font-bold tracking-wider text-espresso-700 uppercase">
                     Lưu vết Sổ cái Tiền mặt
@@ -708,6 +744,7 @@ export function OrdersPage() {
                       type="button"
                       onClick={() => {
                         setReasonText('');
+                        setRestoreInventory(false);
                         setReasonModal({ mode: 'refund', order: selectedOrder });
                       }}
                       className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-4 py-2.5 text-xs font-bold text-rose-800 hover:bg-rose-100"
@@ -744,6 +781,17 @@ export function OrdersPage() {
               placeholder="Nhập lý do chi tiết…"
               className="mt-4 w-full rounded-xl border border-cream-300 p-3 text-sm outline-none focus:border-roast-500"
             />
+            {reasonModal.mode === 'refund' && (
+              <label className="mt-3 flex cursor-pointer items-center gap-2 rounded-xl bg-cream-50 px-3 py-2.5 text-xs font-semibold text-espresso-800 ring-1 ring-cream-200">
+                <input
+                  type="checkbox"
+                  checked={restoreInventory}
+                  onChange={(e) => setRestoreInventory(e.target.checked)}
+                  className="h-4 w-4 accent-emerald-600"
+                />
+                Hoàn lại nguyên liệu đã trừ vào kho (nếu chưa pha chế)
+              </label>
+            )}
             <div className="mt-5 flex justify-end gap-2">
               <button
                 type="button"

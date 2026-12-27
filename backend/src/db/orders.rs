@@ -5,7 +5,7 @@ use sqlx::{Postgres, QueryBuilder, Sqlite, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    db::{DbPool, time},
+    db::{DbPool, recipes, time},
     error::{AppError, AppResult},
     models::{
         AddOrderItemsRequest, CancelOrderRequest, CashLedgerEntry, CreateOrderRequest,
@@ -303,6 +303,14 @@ impl DbPool {
                         now,
                     )
                     .await?;
+                    recipes::deduct_inventory_and_snapshot_cogs_sqlite(
+                        &mut tx,
+                        &order_id,
+                        &invoice_number,
+                        actor_id,
+                        now,
+                    )
+                    .await?;
                     if let Some(ref tid) = table_id {
                         sync_table_status_sqlite(&mut tx, tid, now).await?;
                     }
@@ -358,6 +366,18 @@ impl DbPool {
                         &order_id,
                         &invoice_number,
                         &validated_payments,
+                        actor_id,
+                        now,
+                    )
+                    .await?;
+                    // Strict global lock order: 71001 < 71002 < 71003 < 71004 < row locks
+                    sqlx::query("SELECT pg_advisory_xact_lock(71004)")
+                        .execute(&mut *tx)
+                        .await?;
+                    recipes::deduct_inventory_and_snapshot_cogs_pg(
+                        &mut tx,
+                        &order_id,
+                        &invoice_number,
                         actor_id,
                         now,
                     )
@@ -1396,6 +1416,15 @@ impl DbPool {
                 )
                 .await?;
 
+                recipes::deduct_inventory_and_snapshot_cogs_sqlite(
+                    &mut tx,
+                    order_id,
+                    &invoice_number,
+                    actor_id,
+                    now,
+                )
+                .await?;
+
                 if let Some(ref tid) = table_id {
                     sync_table_status_sqlite(&mut tx, tid, now).await?;
                 }
@@ -1403,7 +1432,7 @@ impl DbPool {
             }
             Self::Postgres(pool) => {
                 let mut tx = pool.begin().await?;
-                // Consistent lock order: 71002 (cash_ledger) -> 71003 (shifts) -> orders row
+                // Consistent lock order: 71002 (cash_ledger) -> 71003 (shifts) -> 71004 (inventory) -> orders row
                 if req
                     .payments
                     .iter()
@@ -1414,6 +1443,9 @@ impl DbPool {
                         .await?;
                 }
                 sqlx::query("SELECT pg_advisory_xact_lock(71003)")
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("SELECT pg_advisory_xact_lock(71004)")
                     .execute(&mut *tx)
                     .await?;
                 let order: (String, String, Option<String>, i64, String, i64, i32, String) =
@@ -1481,6 +1513,15 @@ impl DbPool {
                     order_id,
                     &invoice_number,
                     &validated_payments,
+                    actor_id,
+                    now,
+                )
+                .await?;
+
+                recipes::deduct_inventory_and_snapshot_cogs_pg(
+                    &mut tx,
+                    order_id,
+                    &invoice_number,
                     actor_id,
                     now,
                 )
@@ -1598,6 +1639,7 @@ impl DbPool {
                 "Bắt buộc nhập lý do hoàn tiền hóa đơn.".to_string(),
             ));
         }
+        let restore_inventory = req.restore_inventory.unwrap_or(false);
         let now = Utc::now();
 
         let refunded_cash: i64 = match self {
@@ -1666,18 +1708,34 @@ impl DbPool {
                         .await?;
                     }
                 }
+                if restore_inventory {
+                    let _ = recipes::restore_inventory_for_order_sqlite(
+                        &mut tx,
+                        order_id,
+                        &invoice_number,
+                        &reason,
+                        actor_id,
+                        now,
+                    )
+                    .await?;
+                }
                 tx.commit().await?;
                 total_refund_cash
             }
             Self::Postgres(pool) => {
                 let mut tx = pool.begin().await?;
-                // Consistent lock order: 71002 (cash_ledger) -> 71003 (shifts) -> orders row
+                // Consistent lock order: 71002 (cash_ledger) -> 71003 (shifts) -> 71004 (inventory) -> orders row
                 sqlx::query("SELECT pg_advisory_xact_lock(71002)")
                     .execute(&mut *tx)
                     .await?;
                 sqlx::query("SELECT pg_advisory_xact_lock(71003)")
                     .execute(&mut *tx)
                     .await?;
+                if restore_inventory {
+                    sqlx::query("SELECT pg_advisory_xact_lock(71004)")
+                        .execute(&mut *tx)
+                        .await?;
+                }
                 let (invoice_number, status): (String, String) = sqlx::query_as(
                     "SELECT invoice_number, status FROM orders WHERE id = $1 FOR UPDATE",
                 )
@@ -1741,6 +1799,17 @@ impl DbPool {
                         .execute(&mut *tx)
                         .await?;
                     }
+                }
+                if restore_inventory {
+                    let _ = recipes::restore_inventory_for_order_pg(
+                        &mut tx,
+                        order_id,
+                        &invoice_number,
+                        &reason,
+                        actor_id,
+                        now,
+                    )
+                    .await?;
                 }
                 tx.commit().await?;
                 total_refund_cash

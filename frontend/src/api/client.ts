@@ -10,10 +10,16 @@ import type {
   CloseShiftPayload,
   CreateCashMovementPayload,
   CreateOrderPayload,
+  CreatePurchaseOrderPayload,
   CreateUserPayload,
   CurrentShiftResponse,
   DiscountType,
+  FundSource,
   HealthResponse,
+  Ingredient,
+  InventoryAlertsResponse,
+  InventoryTransactionListResponse,
+  InventoryTxType,
   KdsOrderCard,
   KitchenStatus,
   ListOrdersParams,
@@ -26,16 +32,30 @@ import type {
   OrderItemInput,
   OrderListResponse,
   OverviewResponse,
+  PayablesSummaryResponse,
   PaymentInput,
+  PaymentMethod,
+  PoPaymentStatus,
+  PoStatus,
   PosMenuResponse,
   Product,
+  ProductRecipesResponse,
   ProductStatus,
+  PurchaseOrderDetail,
+  PurchaseOrderListResponse,
+  RecipesCostAnalysisResponse,
   SalesSummaryResponse,
+  SaveIngredientPayload,
   SaveModifierGroupPayload,
   SaveProductPayload,
+  SaveSupplierPayload,
   ShiftDetail,
   ShiftListResponse,
+  StocktakeDetail,
+  StocktakeRow,
   StoreSettings,
+  Supplier,
+  SupplierDetail,
   TableStatus,
   UpdateStoreSettingsPayload,
   UpdateUserPayload,
@@ -403,10 +423,10 @@ export const api = {
       body: JSON.stringify({ reason }),
     }),
 
-  refundOrder: (orderId: string, reason: string) =>
+  refundOrder: (orderId: string, reason: string, restoreInventory = false) =>
     request<OrderDetail>(`/orders/${encodeURIComponent(orderId)}/refund`, {
       method: 'POST',
-      body: JSON.stringify({ reason }),
+      body: JSON.stringify({ reason, restore_inventory: restoreInventory }),
     }),
 
   listCashLedger: (params?: CashLedgerParams) => {
@@ -480,4 +500,195 @@ export const api = {
   },
 
   getShift: (id: string) => request<ShiftDetail>(`/shifts/${encodeURIComponent(id)}`),
+
+  // Phase 3: Suppliers, Purchase Orders & Payables
+  listSuppliers: (params?: { search?: string; is_active?: 'true' | 'false' | '' }) => {
+    const qs = new URLSearchParams();
+    if (params?.search?.trim()) qs.set('search', params.search.trim());
+    if (params?.is_active) qs.set('is_active', params.is_active);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<Supplier[]>(`/suppliers${suffix}`);
+  },
+
+  getSupplier: (id: string) => request<SupplierDetail>(`/suppliers/${encodeURIComponent(id)}`),
+
+  createSupplier: (payload: SaveSupplierPayload) =>
+    request<Supplier>('/suppliers', { method: 'POST', body: JSON.stringify(payload) }),
+
+  updateSupplier: (id: string, payload: Partial<SaveSupplierPayload>) =>
+    request<Supplier>(`/suppliers/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  updateSupplierIngredients: (
+    id: string,
+    items: { ingredient_id: string; last_unit_price: number; lead_time_days: number; notes?: string }[],
+  ) =>
+    request<SupplierDetail>(`/suppliers/${encodeURIComponent(id)}/ingredients`, {
+      method: 'PUT',
+      body: JSON.stringify({ items }),
+    }),
+
+  getPayablesSummary: () => request<PayablesSummaryResponse>('/suppliers/payables-summary'),
+
+  listPurchaseOrders: (params?: {
+    supplier_id?: string;
+    status?: PoStatus | '';
+    payment_status?: PoPaymentStatus | '';
+    overdue_only?: boolean;
+    search?: string;
+    page?: number;
+    page_size?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.supplier_id) qs.set('supplier_id', params.supplier_id);
+    if (params?.status) qs.set('status', params.status);
+    if (params?.payment_status) qs.set('payment_status', params.payment_status);
+    if (params?.overdue_only) qs.set('overdue_only', 'true');
+    if (params?.search?.trim()) qs.set('search', params.search.trim());
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.page_size) qs.set('page_size', String(params.page_size));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<PurchaseOrderListResponse>(`/purchase-orders${suffix}`);
+  },
+
+  getPurchaseOrder: (id: string) =>
+    request<PurchaseOrderDetail>(`/purchase-orders/${encodeURIComponent(id)}`),
+
+  createPurchaseOrder: (payload: CreatePurchaseOrderPayload) =>
+    request<PurchaseOrderDetail>('/purchase-orders', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  receivePurchaseOrder: (
+    id: string,
+    payload?: {
+      due_date?: string | null;
+      notes?: string;
+      initial_payment?: {
+        amount: number;
+        payment_method: PaymentMethod;
+        fund_source: FundSource;
+        reference_code?: string;
+        note?: string;
+      };
+    },
+  ) =>
+    request<PurchaseOrderDetail>(`/purchase-orders/${encodeURIComponent(id)}/receive`, {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    }),
+
+  cancelPurchaseOrder: (id: string, reason = '') =>
+    request<PurchaseOrderDetail>(`/purchase-orders/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+
+  createSupplierPayment: (
+    poId: string,
+    payload: {
+      amount: number;
+      payment_method: PaymentMethod;
+      fund_source: FundSource;
+      reference_code?: string;
+      note?: string;
+    },
+  ) =>
+    request<PurchaseOrderDetail>(`/purchase-orders/${encodeURIComponent(poId)}/payments`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // Phase 3: Ingredients, Waste, Stocktakes & Alerts
+  listIngredients: (params?: {
+    search?: string;
+    category?: string;
+    low_stock_only?: boolean;
+    include_inactive?: boolean;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.search?.trim()) qs.set('search', params.search.trim());
+    if (params?.category?.trim()) qs.set('category', params.category.trim());
+    if (params?.low_stock_only) qs.set('low_stock_only', 'true');
+    if (params?.include_inactive !== undefined) {
+      qs.set('include_inactive', String(params.include_inactive));
+    }
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<Ingredient[]>(`/ingredients${suffix}`);
+  },
+
+  createIngredient: (payload: SaveIngredientPayload) =>
+    request<Ingredient>('/ingredients', { method: 'POST', body: JSON.stringify(payload) }),
+
+  updateIngredient: (id: string, payload: Partial<SaveIngredientPayload>) =>
+    request<Ingredient>(`/ingredients/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  createWaste: (payload: {
+    ingredient_id: string;
+    quantity: number;
+    reason: string;
+    waste_type?: string;
+  }) =>
+    request<{ transaction: unknown; ingredient: Ingredient }>('/inventory/waste', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  listInventoryTransactions: (params?: {
+    ingredient_id?: string;
+    tx_type?: InventoryTxType | '';
+    from_date?: string;
+    to_date?: string;
+    page?: number;
+    page_size?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.ingredient_id) qs.set('ingredient_id', params.ingredient_id);
+    if (params?.tx_type) qs.set('tx_type', params.tx_type);
+    if (params?.from_date) qs.set('from_date', params.from_date);
+    if (params?.to_date) qs.set('to_date', params.to_date);
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.page_size) qs.set('page_size', String(params.page_size));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<InventoryTransactionListResponse>(`/inventory/transactions${suffix}`);
+  },
+
+  getInventoryAlerts: () => request<InventoryAlertsResponse>('/inventory/alerts'),
+
+  listStocktakes: () => request<StocktakeRow[]>('/stocktakes'),
+
+  getStocktake: (id: string) => request<StocktakeDetail>(`/stocktakes/${encodeURIComponent(id)}`),
+
+  createStocktake: (payload: {
+    note?: string;
+    items: { ingredient_id: string; actual_stock: number; note?: string }[];
+  }) =>
+    request<StocktakeDetail>('/stocktakes', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // Phase 3: Recipes (BOM) & Cost Analysis
+  getProductRecipes: (productId: string) =>
+    request<ProductRecipesResponse>(`/products/${encodeURIComponent(productId)}/recipes`),
+
+  updateProductRecipes: (
+    productId: string,
+    payload: {
+      variant_id: string | null;
+      lines: { ingredient_id: string; quantity_required: number; notes?: string }[];
+    },
+  ) =>
+    request<ProductRecipesResponse>(`/products/${encodeURIComponent(productId)}/recipes`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  getRecipesCostAnalysis: () => request<RecipesCostAnalysisResponse>('/recipes/cost-analysis'),
 };
