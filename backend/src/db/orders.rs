@@ -1403,7 +1403,7 @@ impl DbPool {
             }
             Self::Postgres(pool) => {
                 let mut tx = pool.begin().await?;
-                // Acquire cash-ledger lock before FOR UPDATE to match refund_order lock order (71002 -> orders row)
+                // Consistent lock order: 71002 (cash_ledger) -> 71003 (shifts) -> orders row
                 if req
                     .payments
                     .iter()
@@ -1413,6 +1413,9 @@ impl DbPool {
                         .execute(&mut *tx)
                         .await?;
                 }
+                sqlx::query("SELECT pg_advisory_xact_lock(71003)")
+                    .execute(&mut *tx)
+                    .await?;
                 let order: (String, String, Option<String>, i64, String, i64, i32, String) =
                     sqlx::query_as(
                         "SELECT invoice_number, status, table_id, subtotal, discount_type, discount_value, vat_percent, notes
@@ -1634,6 +1637,7 @@ impl DbPool {
 
                 let mut total_refund_cash: i64 = 0;
                 if !cash_payments.is_empty() {
+                    let active_shift_id = active_shift_id_sqlite(&mut tx).await?;
                     let (mut running_balance, mut last_ts) = ledger_head_sqlite(&mut tx).await?;
                     for (payment_id, amount) in cash_payments {
                         running_balance -= amount;
@@ -1645,12 +1649,13 @@ impl DbPool {
                                 id, order_id, invoice_number, payment_id, shift_id, entry_type,
                                 cash_due, cash_received, change_given, net_cash_delta, running_balance,
                                 cashier_id, note, created_at
-                            ) VALUES (?, ?, ?, ?, NULL, 'refund_cash', ?, 0, 0, ?, ?, ?, ?, ?)",
+                            ) VALUES (?, ?, ?, ?, ?, 'refund_cash', ?, 0, 0, ?, ?, ?, ?, ?)",
                         )
                         .bind(Uuid::new_v4().to_string())
                         .bind(order_id)
                         .bind(&invoice_number)
                         .bind(&payment_id)
+                        .bind(&active_shift_id)
                         .bind(amount)
                         .bind(-amount)
                         .bind(running_balance)
@@ -1666,7 +1671,11 @@ impl DbPool {
             }
             Self::Postgres(pool) => {
                 let mut tx = pool.begin().await?;
+                // Consistent lock order: 71002 (cash_ledger) -> 71003 (shifts) -> orders row
                 sqlx::query("SELECT pg_advisory_xact_lock(71002)")
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("SELECT pg_advisory_xact_lock(71003)")
                     .execute(&mut *tx)
                     .await?;
                 let (invoice_number, status): (String, String) = sqlx::query_as(
@@ -1704,6 +1713,7 @@ impl DbPool {
 
                 let mut total_refund_cash: i64 = 0;
                 if !cash_payments.is_empty() {
+                    let active_shift_id = active_shift_id_pg(&mut tx).await?;
                     let (mut running_balance, mut last_ts) = ledger_head_pg(&mut tx).await?;
                     for (payment_id, amount) in cash_payments {
                         running_balance -= amount;
@@ -1715,12 +1725,13 @@ impl DbPool {
                                 id, order_id, invoice_number, payment_id, shift_id, entry_type,
                                 cash_due, cash_received, change_given, net_cash_delta, running_balance,
                                 cashier_id, note, created_at
-                            ) VALUES ($1, $2, $3, $4, NULL, 'refund_cash', $5, 0, 0, $6, $7, $8, $9, $10)",
+                            ) VALUES ($1, $2, $3, $4, $5, 'refund_cash', $6, 0, 0, $7, $8, $9, $10, $11)",
                         )
                         .bind(Uuid::new_v4().to_string())
                         .bind(order_id)
                         .bind(&invoice_number)
                         .bind(&payment_id)
+                        .bind(&active_shift_id)
                         .bind(amount)
                         .bind(-amount)
                         .bind(running_balance)
@@ -1982,6 +1993,24 @@ async fn insert_prepared_items_pg(
     Ok(())
 }
 
+async fn active_shift_id_sqlite(tx: &mut Transaction<'_, Sqlite>) -> AppResult<Option<String>> {
+    let shift_id: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM shifts WHERE status = 'open' ORDER BY opened_at DESC LIMIT 1",
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(shift_id)
+}
+
+async fn active_shift_id_pg(tx: &mut Transaction<'_, Postgres>) -> AppResult<Option<String>> {
+    let shift_id: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM shifts WHERE status = 'open' ORDER BY opened_at DESC LIMIT 1",
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(shift_id)
+}
+
 async fn apply_payments_sqlite(
     tx: &mut Transaction<'_, Sqlite>,
     order_id: &str,
@@ -1990,6 +2019,7 @@ async fn apply_payments_sqlite(
     actor_id: &str,
     now: DateTime<Utc>,
 ) -> AppResult<()> {
+    let active_shift_id = active_shift_id_sqlite(tx).await?;
     let has_cash = payments.iter().any(|p| p.method == "cash");
     let (mut running_balance, mut last_ts) = if has_cash {
         ledger_head_sqlite(tx).await?
@@ -2002,7 +2032,7 @@ async fn apply_payments_sqlite(
         sqlx::query(
             "INSERT INTO payments (
                 id, order_id, method, amount, cash_received, change_given, reference_code, shift_id, cashier_id, paid_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&payment_id)
         .bind(order_id)
@@ -2011,6 +2041,7 @@ async fn apply_payments_sqlite(
         .bind(p.cash_received)
         .bind(p.change_given)
         .bind(&p.reference_code)
+        .bind(&active_shift_id)
         .bind(actor_id)
         .bind(now)
         .execute(&mut **tx)
@@ -2028,12 +2059,13 @@ async fn apply_payments_sqlite(
                     id, order_id, invoice_number, payment_id, shift_id, entry_type,
                     cash_due, cash_received, change_given, net_cash_delta, running_balance,
                     cashier_id, note, created_at
-                ) VALUES (?, ?, ?, ?, NULL, 'sale_cash', ?, ?, ?, ?, ?, ?, ?, ?)",
+                ) VALUES (?, ?, ?, ?, ?, 'sale_cash', ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(Uuid::new_v4().to_string())
             .bind(order_id)
             .bind(invoice_number)
             .bind(&payment_id)
+            .bind(&active_shift_id)
             .bind(p.amount)
             .bind(received)
             .bind(change)
@@ -2057,12 +2089,17 @@ async fn apply_payments_pg(
     actor_id: &str,
     now: DateTime<Utc>,
 ) -> AppResult<()> {
+    // Consistent lock order: 71001 (in create_order) -> 71002 (cash_ledger) -> 71003 (shifts)
     let has_cash = payments.iter().any(|p| p.method == "cash");
     if has_cash {
         sqlx::query("SELECT pg_advisory_xact_lock(71002)")
             .execute(&mut **tx)
             .await?;
     }
+    sqlx::query("SELECT pg_advisory_xact_lock(71003)")
+        .execute(&mut **tx)
+        .await?;
+    let active_shift_id = active_shift_id_pg(tx).await?;
     let (mut running_balance, mut last_ts) = if has_cash {
         ledger_head_pg(tx).await?
     } else {
@@ -2074,7 +2111,7 @@ async fn apply_payments_pg(
         sqlx::query(
             "INSERT INTO payments (
                 id, order_id, method, amount, cash_received, change_given, reference_code, shift_id, cashier_id, paid_at
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, $8, $9)",
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         )
         .bind(&payment_id)
         .bind(order_id)
@@ -2083,6 +2120,7 @@ async fn apply_payments_pg(
         .bind(p.cash_received)
         .bind(p.change_given)
         .bind(&p.reference_code)
+        .bind(&active_shift_id)
         .bind(actor_id)
         .bind(now)
         .execute(&mut **tx)
@@ -2100,12 +2138,13 @@ async fn apply_payments_pg(
                     id, order_id, invoice_number, payment_id, shift_id, entry_type,
                     cash_due, cash_received, change_given, net_cash_delta, running_balance,
                     cashier_id, note, created_at
-                ) VALUES ($1, $2, $3, $4, NULL, 'sale_cash', $5, $6, $7, $8, $9, $10, $11, $12)",
+                ) VALUES ($1, $2, $3, $4, $5, 'sale_cash', $6, $7, $8, $9, $10, $11, $12, $13)",
             )
             .bind(Uuid::new_v4().to_string())
             .bind(order_id)
             .bind(invoice_number)
             .bind(&payment_id)
+            .bind(&active_shift_id)
             .bind(p.amount)
             .bind(received)
             .bind(change)

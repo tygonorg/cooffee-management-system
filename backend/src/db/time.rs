@@ -79,6 +79,12 @@ pub fn format_invoice_date_prefix(now_utc: DateTime<Utc>, tz: &str) -> String {
     format!("HD-{}-", local_date.format("%Y%m%d"))
 }
 
+pub fn format_shift_date_prefix(now_utc: DateTime<Utc>, tz: &str) -> String {
+    let offset = parse_timezone_offset(tz);
+    let local_date = now_utc.with_timezone(&offset).date_naive();
+    format!("CA-{}-", local_date.format("%Y%m%d"))
+}
+
 pub fn local_date_key(dt_utc: DateTime<Utc>, tz: &str) -> String {
     let offset = parse_timezone_offset(tz);
     dt_utc.with_timezone(&offset).format("%Y-%m-%d").to_string()

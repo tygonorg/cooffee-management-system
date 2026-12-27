@@ -210,6 +210,14 @@ pub async fn transfer_table(
             }),
         })
         .await?;
+    state.realtime.publish(
+        "order.items_updated",
+        json!({
+            "source_table_id": result.source_table_id,
+            "target_table_id": result.target_table_id,
+            "moved_order_ids": result.moved_order_ids,
+        }),
+    );
     Ok(Json(result))
 }
 
@@ -236,5 +244,19 @@ pub async fn merge_tables(
             }),
         })
         .await?;
+    state.realtime.publish(
+        "order.cancelled",
+        json!({
+            "order_id": result.source_order_id,
+            "reason": "Ghép bàn",
+        }),
+    );
+    state.realtime.publish(
+        "order.items_updated",
+        json!({
+            "order_id": result.target_order_id,
+            "merged_item_count": result.merged_item_count,
+        }),
+    );
     Ok(Json(result))
 }

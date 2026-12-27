@@ -9,6 +9,8 @@ import { PosPage } from './pages/PosPage';
 import { TablesPage } from './pages/TablesPage';
 import { MenuPage } from './pages/MenuPage';
 import { OrdersPage } from './pages/OrdersPage';
+import { KdsPage } from './pages/KdsPage';
+import { ShiftsPage } from './pages/ShiftsPage';
 import { UsersPage } from './pages/UsersPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { AuditLogsPage } from './pages/AuditLogsPage';
@@ -82,6 +84,28 @@ export function App() {
                 <ProtectedRoute allowedRoles={['admin', 'manager', 'cashier']}>
                   <AdminLayout>
                     <OrdersPage />
+                  </AdminLayout>
+                </ProtectedRoute>
+              }
+            />
+
+            <Route
+              path="/kds"
+              element={
+                <ProtectedRoute allowedRoles={['admin', 'manager', 'barista', 'cashier']}>
+                  <AdminLayout>
+                    <KdsPage />
+                  </AdminLayout>
+                </ProtectedRoute>
+              }
+            />
+
+            <Route
+              path="/shifts"
+              element={
+                <ProtectedRoute allowedRoles={['admin', 'manager', 'cashier']}>
+                  <AdminLayout>
+                    <ShiftsPage />
                   </AdminLayout>
                 </ProtectedRoute>
               }

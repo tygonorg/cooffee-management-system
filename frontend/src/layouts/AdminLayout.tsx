@@ -71,6 +71,18 @@ const OPERATIONS_NAV_ITEMS: NavItem[] = [
     icon: <Receipt className="h-[18px] w-[18px]" />,
     roles: ['admin', 'manager', 'cashier'],
   },
+  {
+    to: '/kds',
+    label: 'Quầy pha chế (KDS)',
+    icon: <ChefHat className="h-[18px] w-[18px]" />,
+    roles: ['admin', 'manager', 'barista', 'cashier'],
+  },
+  {
+    to: '/shifts',
+    label: 'Ca & Bàn giao két',
+    icon: <Clock className="h-[18px] w-[18px]" />,
+    roles: ['admin', 'manager', 'cashier'],
+  },
 ];
 
 const SYSTEM_NAV_ITEMS: NavItem[] = [
@@ -95,20 +107,6 @@ const SYSTEM_NAV_ITEMS: NavItem[] = [
 ];
 
 const ROADMAP_NAV_ITEMS: NavItem[] = [
-  {
-    to: '/roadmap/kds',
-    label: 'Quầy pha chế (KDS)',
-    icon: <ChefHat className="h-[17px] w-[17px]" />,
-    roles: ['admin', 'manager', 'barista'],
-    phase: 'P2',
-  },
-  {
-    to: '/roadmap/shifts',
-    label: 'Ca & Bàn giao két',
-    icon: <Clock className="h-[17px] w-[17px]" />,
-    roles: ['admin', 'manager', 'cashier'],
-    phase: 'P2',
-  },
   {
     to: '/roadmap/inventory',
     label: 'Kho & Giá vốn WAC',
@@ -159,6 +157,14 @@ const ROUTE_TITLES: Record<string, { title: string; subtitle: string }> = {
   '/orders': {
     title: 'Hóa đơn & Sổ cái Tiền mặt',
     subtitle: 'Tra cứu lịch sử hóa đơn, in lại bill nhiệt, hoàn tiền & lưu vết tiền mặt theo HĐ',
+  },
+  '/kds': {
+    title: 'Quầy pha chế Realtime (Barista KDS)',
+    subtitle: 'Nhận đơn tức thời qua SSE, cảnh báo thời gian chờ & báo hết món nhanh (86 item)',
+  },
+  '/shifts': {
+    title: 'Quản lý Ca & Bàn giao két',
+    subtitle: 'Mở ca kế thừa, thu/chi lẻ, bảng kê 100% HĐ tiền mặt, kiểm đếm mệnh giá VNĐ & PIN 2 bên',
   },
   '/users': {
     title: 'Nhân sự & Tài khoản',
@@ -246,7 +252,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
               {settings?.store_name ?? 'Cà Phê Mộc'}
             </p>
             <p className="text-[11px] font-medium text-espresso-300">
-              Vận hành · Phase 1
+              Vận hành · Phase 2
             </p>
           </div>
         </div>
@@ -263,7 +269,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
       {/* Navigation */}
       <nav className="flex-1 overflow-y-auto px-3 py-4">
         <p className="mb-2 px-3 text-[10px] font-semibold tracking-wider text-espresso-400 uppercase">
-          Vận hành quán (Phase 1)
+          Vận hành quán (Phase 1–2)
         </p>
         <div className="space-y-1">
           {visibleOps.map((item) => (
@@ -312,7 +318,7 @@ export function AdminLayout({ children }: { children: ReactNode }) {
         )}
 
         <p className="mt-5 mb-2 px-3 text-[10px] font-semibold tracking-wider text-espresso-400 uppercase">
-          Lộ trình (Phase 2–5)
+          Lộ trình (Phase 3–5)
         </p>
         <div className="space-y-0.5">
           {visibleRoadmap.map((item) => (

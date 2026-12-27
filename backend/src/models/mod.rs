@@ -1,13 +1,20 @@
 pub mod audit;
 pub mod common;
+pub mod kds;
 pub mod menu;
 pub mod order;
 pub mod settings;
+pub mod shift;
 pub mod table;
 pub mod user;
 
 pub use audit::{AuditLogEntry, AuditLogListResponse, AuditLogQuery, NewAuditLog};
 pub use common::{HealthResponse, OverviewResponse};
+pub use kds::{
+    KdsOrderCard, KdsOrderHeaderRow, KdsOrderItem, KdsOrderItemRow, KdsQueueQuery,
+    KdsStreamQuery, UpdateKitchenStatusRequest, derive_overall_kitchen_status,
+    validate_kitchen_status,
+};
 pub use menu::{
     Category, CreateCategoryRequest, CreateModifierGroupRequest, CreateProductRequest,
     ListProductsQuery, ModifierGroupDetail, ModifierGroupRow, ModifierOption,
@@ -27,6 +34,11 @@ pub use order::{
     validate_discount, validate_order_status, validate_payment_method,
 };
 pub use settings::{StoreSettings, UpdateStoreSettingsRequest, VALID_PAPER_WIDTHS};
+pub use shift::{
+    CashMovementEntry, CloseShiftRequest, CreateCashMovementRequest, CreateCashMovementResponse,
+    CurrentShiftResponse, ListShiftsQuery, OpenShiftRequest, ShiftDetail, ShiftListResponse,
+    ShiftRow, parse_and_total_denominations, validate_movement_type, validate_shift_status,
+};
 pub use table::{
     CafeTableRow, CafeTableWithOrder, CreateTableRequest, CreateZoneRequest, ListTablesQuery,
     MergeTablesRequest, SplitOrderRequest, TransferTableRequest,

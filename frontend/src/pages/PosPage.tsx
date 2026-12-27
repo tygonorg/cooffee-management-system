@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
+  Clock,
   Coffee,
   CreditCard,
   Loader2,
@@ -17,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { useRealtimeEvents } from '../hooks/useRealtimeEvents';
 import { PosItemModal, type ConfiguredCartSelection } from '../components/PosItemModal';
 import { PaymentModal } from '../components/PaymentModal';
 import { ThermalReceipt } from '../components/ThermalReceipt';
@@ -105,6 +108,38 @@ export function PosPage() {
     queryFn: api.getSettings,
   });
 
+  const { data: currentShift } = useQuery({
+    queryKey: ['current-shift'],
+    queryFn: api.getCurrentShift,
+  });
+
+  const handlePosRealtime = useCallback(
+    (eventName: string, payload: { data: Record<string, unknown> }) => {
+      if (eventName === 'product.status_changed') {
+        void queryClient.invalidateQueries({ queryKey: ['pos-menu'] });
+        const name = typeof payload.data.name === 'string' ? payload.data.name : 'Món uống';
+        const status = payload.data.status;
+        setFeedback({
+          kind: status === 'out_of_stock' ? 'error' : 'success',
+          text:
+            status === 'out_of_stock'
+              ? `Quầy pha chế vừa báo TẠM HẾT: ${name}`
+              : `Quầy pha chế đã mở bán lại: ${name}`,
+        });
+      }
+      if (
+        eventName === 'shift.opened' ||
+        eventName === 'shift.closed' ||
+        eventName === 'shift.movement_created'
+      ) {
+        void queryClient.invalidateQueries({ queryKey: ['current-shift'] });
+      }
+    },
+    [queryClient],
+  );
+
+  useRealtimeEvents(handlePosRealtime, true);
+
   const { data: loadedOrder, refetch: refetchLoadedOrder } = useQuery({
     queryKey: ['order', activeOrderId],
     queryFn: () => api.getOrder(activeOrderId!),
@@ -152,6 +187,8 @@ export function PosPage() {
     void queryClient.invalidateQueries({ queryKey: ['cash-ledger'] });
     void queryClient.invalidateQueries({ queryKey: ['sales-summary'] });
     void queryClient.invalidateQueries({ queryKey: ['overview'] });
+    void queryClient.invalidateQueries({ queryKey: ['current-shift'] });
+    void queryClient.invalidateQueries({ queryKey: ['kds-queue'] });
   };
 
   const resetCart = () => {
@@ -390,6 +427,42 @@ export function PosPage() {
 
   return (
     <div className="space-y-4">
+      {/* Shift Status Banner */}
+      {currentShift && !currentShift.active_shift ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900 shadow-xs">
+          <span className="flex items-center gap-2 font-semibold">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+            Chưa mở ca làm việc! Giao dịch thu/hoàn tiền vẫn hoạt động nhưng chưa gắn vào két ca để đối soát Z-Report.
+          </span>
+          <Link
+            to="/shifts"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-1.5 text-xs font-bold text-white transition hover:bg-amber-700"
+          >
+            <Clock className="h-3.5 w-3.5" />
+            Mở ca ngay
+          </Link>
+        </div>
+      ) : currentShift?.active_shift ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-2 text-xs text-emerald-900">
+          <span className="flex flex-wrap items-center gap-2 font-medium tabular-nums">
+            <Clock className="h-3.5 w-3.5 text-emerald-600" />
+            <span>
+              Ca đang mở: <strong>{currentShift.active_shift.shift_code}</strong>
+            </span>
+            <span className="text-emerald-400">•</span>
+            <span>
+              Tiền mặt lý thuyết: <strong>{formatVnd(currentShift.active_shift.expected_cash)}</strong>
+            </span>
+          </span>
+          <Link
+            to="/shifts"
+            className="font-bold text-emerald-800 hover:underline"
+          >
+            Quản lý ca &amp; Đóng ca →
+          </Link>
+        </div>
+      ) : null}
+
       {feedback && (
         <div
           className={`flex items-center justify-between gap-3 rounded-2xl px-4 py-3 text-sm font-medium ${

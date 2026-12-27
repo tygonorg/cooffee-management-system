@@ -68,6 +68,28 @@ pub async fn create_order(
             }),
         })
         .await?;
+    state.realtime.publish(
+        "order.created",
+        json!({
+            "order_id": detail.order.id,
+            "invoice_number": detail.order.invoice_number,
+            "channel": detail.order.channel,
+            "table_name": detail.order.table_name,
+            "status": detail.order.status,
+            "item_count": detail.items.len(),
+            "total_amount": detail.order.total_amount,
+        }),
+    );
+    if detail.order.status == "paid" {
+        state.realtime.publish(
+            "order.paid",
+            json!({
+                "order_id": detail.order.id,
+                "invoice_number": detail.order.invoice_number,
+                "total_amount": detail.order.total_amount,
+            }),
+        );
+    }
     Ok((StatusCode::CREATED, Json(detail)))
 }
 
@@ -79,6 +101,15 @@ pub async fn update_order(
 ) -> AppResult<Json<OrderDetail>> {
     auth.require_roles(&[UserRole::Admin, UserRole::Manager, UserRole::Cashier])?;
     let detail = state.db.update_order(&id, payload).await?;
+    state.realtime.publish(
+        "order.items_updated",
+        json!({
+            "order_id": detail.order.id,
+            "invoice_number": detail.order.invoice_number,
+            "table_name": detail.order.table_name,
+            "item_count": detail.items.len(),
+        }),
+    );
     Ok(Json(detail))
 }
 
@@ -90,6 +121,14 @@ pub async fn add_order_items(
 ) -> AppResult<Json<OrderDetail>> {
     auth.require_roles(&[UserRole::Admin, UserRole::Manager, UserRole::Cashier])?;
     let detail = state.db.add_order_items(&id, payload).await?;
+    state.realtime.publish(
+        "order.items_updated",
+        json!({
+            "order_id": detail.order.id,
+            "invoice_number": detail.order.invoice_number,
+            "item_count": detail.items.len(),
+        }),
+    );
     Ok(Json(detail))
 }
 
@@ -101,6 +140,14 @@ pub async fn update_order_item(
 ) -> AppResult<Json<OrderDetail>> {
     auth.require_roles(&[UserRole::Admin, UserRole::Manager, UserRole::Cashier])?;
     let detail = state.db.update_order_item(&id, &item_id, payload).await?;
+    state.realtime.publish(
+        "order.items_updated",
+        json!({
+            "order_id": detail.order.id,
+            "invoice_number": detail.order.invoice_number,
+            "item_id": item_id,
+        }),
+    );
     Ok(Json(detail))
 }
 
@@ -111,6 +158,14 @@ pub async fn delete_order_item(
 ) -> AppResult<Json<OrderDetail>> {
     auth.require_roles(&[UserRole::Admin, UserRole::Manager, UserRole::Cashier])?;
     let detail = state.db.delete_order_item(&id, &item_id).await?;
+    state.realtime.publish(
+        "order.items_updated",
+        json!({
+            "order_id": detail.order.id,
+            "invoice_number": detail.order.invoice_number,
+            "item_id": item_id,
+        }),
+    );
     Ok(Json(detail))
 }
 
@@ -140,6 +195,27 @@ pub async fn split_order(
             }),
         })
         .await?;
+    state.realtime.publish(
+        "order.items_updated",
+        json!({
+            "order_id": res.source_order.order.id,
+            "invoice_number": res.source_order.order.invoice_number,
+            "new_order_id": res.new_order.order.id,
+            "new_invoice_number": res.new_order.order.invoice_number,
+        }),
+    );
+    state.realtime.publish(
+        "order.created",
+        json!({
+            "order_id": res.new_order.order.id,
+            "invoice_number": res.new_order.order.invoice_number,
+            "channel": res.new_order.order.channel,
+            "table_name": res.new_order.order.table_name,
+            "status": res.new_order.order.status,
+            "item_count": res.new_order.items.len(),
+            "total_amount": res.new_order.order.total_amount,
+        }),
+    );
     Ok((StatusCode::CREATED, Json(res)))
 }
 
@@ -166,6 +242,14 @@ pub async fn pay_order(
             }),
         })
         .await?;
+    state.realtime.publish(
+        "order.paid",
+        json!({
+            "order_id": detail.order.id,
+            "invoice_number": detail.order.invoice_number,
+            "total_amount": detail.order.total_amount,
+        }),
+    );
     Ok(Json(detail))
 }
 
@@ -191,6 +275,14 @@ pub async fn cancel_order(
             }),
         })
         .await?;
+    state.realtime.publish(
+        "order.cancelled",
+        json!({
+            "order_id": detail.order.id,
+            "invoice_number": detail.order.invoice_number,
+            "reason": reason,
+        }),
+    );
     Ok(Json(detail))
 }
 
@@ -218,5 +310,14 @@ pub async fn refund_order(
             }),
         })
         .await?;
+    state.realtime.publish(
+        "order.refunded",
+        json!({
+            "order_id": detail.order.id,
+            "invoice_number": detail.order.invoice_number,
+            "reason": reason,
+            "refunded_cash_amount": refunded_cash,
+        }),
+    );
     Ok(Json(detail))
 }

@@ -1,5 +1,7 @@
 import type {
   CashLedgerEntryType,
+  CashMovementType,
+  KitchenStatus,
   OrderChannel,
   OrderStatus,
   PaymentMethod,
@@ -185,6 +187,9 @@ export const AUDIT_ACTION_LABELS: Record<string, { label: string; color: string 
   'order.split': { label: 'Tách đơn', color: 'bg-violet-50 text-violet-700 ring-violet-200' },
   'order.cancel': { label: 'Hủy đơn nháp', color: 'bg-orange-50 text-orange-800 ring-orange-200' },
   'order.refund': { label: 'Hoàn tiền hóa đơn', color: 'bg-rose-50 text-rose-700 ring-rose-200' },
+  'shift.open': { label: 'Mở ca làm việc', color: 'bg-emerald-50 text-emerald-700 ring-emerald-200' },
+  'shift.cash_movement': { label: 'Thu/Chi lẻ & Nộp giữa ca', color: 'bg-amber-50 text-amber-800 ring-amber-200' },
+  'shift.close': { label: 'Chốt & bàn giao ca', color: 'bg-indigo-50 text-indigo-700 ring-indigo-200' },
 };
 
 export const ENTITY_TYPE_LABELS: Record<string, string> = {
@@ -197,7 +202,75 @@ export const ENTITY_TYPE_LABELS: Record<string, string> = {
   zone: 'Khu vực',
   cafe_table: 'Bàn',
   order: 'Đơn hàng',
+  shift: 'Ca làm việc',
+  cash_movement: 'Phiếu thu/chi lẻ',
 };
+
+export const VND_DENOMINATIONS = [
+  500_000, 200_000, 100_000, 50_000, 20_000, 10_000, 5_000, 2_000, 1_000,
+] as const;
+
+export const KITCHEN_STATUS_META: Record<
+  KitchenStatus,
+  { label: string; badgeClass: string; buttonClass: string }
+> = {
+  pending: {
+    label: 'Chờ pha',
+    badgeClass: 'bg-amber-100 text-amber-900 ring-1 ring-amber-300',
+    buttonClass: 'bg-amber-500 text-white hover:bg-amber-600',
+  },
+  preparing: {
+    label: 'Đang pha',
+    badgeClass: 'bg-sky-100 text-sky-900 ring-1 ring-sky-300',
+    buttonClass: 'bg-sky-600 text-white hover:bg-sky-700',
+  },
+  ready: {
+    label: 'Sẵn sàng',
+    badgeClass: 'bg-emerald-100 text-emerald-900 ring-1 ring-emerald-300',
+    buttonClass: 'bg-emerald-600 text-white hover:bg-emerald-700',
+  },
+  served: {
+    label: 'Đã giao',
+    badgeClass: 'bg-slate-100 text-slate-600 ring-1 ring-slate-200',
+    buttonClass: 'bg-slate-700 text-white hover:bg-slate-800',
+  },
+};
+
+export const MOVEMENT_TYPE_META: Record<
+  CashMovementType,
+  { label: string; shortLabel: string; badgeClass: string; sign: string }
+> = {
+  cash_in: {
+    label: 'Thu lẻ vào két',
+    shortLabel: 'Thu lẻ',
+    badgeClass: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200',
+    sign: '+',
+  },
+  cash_out: {
+    label: 'Chi lẻ trong ca',
+    shortLabel: 'Chi lẻ',
+    badgeClass: 'bg-rose-50 text-rose-700 ring-1 ring-rose-200',
+    sign: '-',
+  },
+  cash_drop: {
+    label: 'Nộp tiền giữa ca (Cash Drop)',
+    shortLabel: 'Nộp giữa ca',
+    badgeClass: 'bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200',
+    sign: '-',
+  },
+};
+
+export function formatElapsedClock(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const hours = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  if (hours > 0) {
+    return `${hours}:${pad(mins)}:${pad(secs)}`;
+  }
+  return `${pad(mins)}:${pad(secs)}`;
+}
 
 export const PRODUCT_STATUS_META: Record<ProductStatus, { label: string; badgeClass: string }> = {
   available: { label: 'Đang bán', badgeClass: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200' },

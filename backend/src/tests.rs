@@ -1325,3 +1325,652 @@ async fn phase1_concurrent_cash_orders_on_sqlite_file_succeed_atomically() {
     drop(db);
     drop(guard);
 }
+
+#[tokio::test]
+async fn phase2_kds_queue_status_rbac_and_sse_work() {
+    let (app, _db) = setup_app().await;
+    let admin_token = login_with_password(&app, "admin", "admin123").await;
+    let cashier_token = login_with_password(&app, "cashier", "cashier123").await;
+    let barista_token = login_with_password(&app, "barista", "barista123").await;
+
+    // SSE requires auth
+    let (status, _) = send_json(&app, Method::GET, "/api/kds/stream", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Connect SSE using ?token= query param (EventSource browser flow)
+    let sse_req = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/api/kds/stream?token={}", barista_token))
+        .body(Body::empty())
+        .unwrap();
+    let sse_res = app.clone().oneshot(sse_req).await.unwrap();
+    assert_eq!(sse_res.status(), StatusCode::OK);
+    let content_type = sse_res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        content_type.contains("text/event-stream"),
+        "expected text/event-stream, got {}",
+        content_type
+    );
+    let mut sse_body = sse_res.into_body();
+    let first_chunk = tokio::time::timeout(std::time::Duration::from_secs(2), sse_body.frame())
+        .await
+        .expect("timed out waiting for SSE connected event")
+        .unwrap()
+        .unwrap()
+        .into_data()
+        .unwrap();
+    let first_text = String::from_utf8_lossy(&first_chunk);
+    assert!(
+        first_text.contains("event: connected"),
+        "expected connected event, got: {}",
+        first_text
+    );
+
+    // Pick 2 products from POS menu
+    let (status, menu) = send_json(&app, Method::GET, "/api/menu/pos", Some(&cashier_token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let products = menu["products"].as_array().unwrap();
+    let p1 = products[0]["id"].as_str().unwrap().to_string();
+    let p2 = products[1]["id"].as_str().unwrap().to_string();
+
+    // Create Order 1 (2 items) and Order 2 (1 item)
+    let (status, order1) = send_json(
+        &app,
+        Method::POST,
+        "/api/orders",
+        Some(&cashier_token),
+        Some(json!({
+            "channel": "take_away",
+            "notes": "Ít ngọt",
+            "items": [
+                { "product_id": p1, "quantity": 2 },
+                { "product_id": p2, "quantity": 1 }
+            ],
+            "payments": []
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "order1 failed: {:?}", order1);
+    let order1_id = order1["id"].as_str().unwrap().to_string();
+    let item1_id = order1["items"][0]["id"].as_str().unwrap().to_string();
+
+    let (status, order2) = send_json(
+        &app,
+        Method::POST,
+        "/api/orders",
+        Some(&cashier_token),
+        Some(json!({
+            "channel": "take_away",
+            "items": [{ "product_id": p1, "quantity": 1 }],
+            "payments": []
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let order2_id = order2["id"].as_str().unwrap().to_string();
+
+    // Verify SSE emitted order.created
+    let mut collected_events = String::new();
+    for _ in 0..4 {
+        if let Ok(Some(Ok(frame))) =
+            tokio::time::timeout(std::time::Duration::from_millis(500), sse_body.frame()).await
+        {
+            if let Ok(data) = frame.into_data() {
+                collected_events.push_str(&String::from_utf8_lossy(&data));
+            }
+        }
+    }
+    assert!(
+        collected_events.contains("event: order.created"),
+        "expected order.created SSE event, got: {}",
+        collected_events
+    );
+
+    // KDS queue FIFO: order1 before order2
+    let (status, queue) = send_json(
+        &app,
+        Method::GET,
+        "/api/kds/queue?status=active",
+        Some(&barista_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let q_arr = queue.as_array().unwrap();
+    assert_eq!(q_arr.len(), 2);
+    assert_eq!(q_arr[0]["id"], order1_id);
+    assert_eq!(q_arr[1]["id"], order2_id);
+
+    // Cashier RBAC: cannot set preparing (403) or mark pending->served (400)
+    let (status, _) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/kds/items/{}/status", item1_id),
+        Some(&cashier_token),
+        Some(json!({ "kitchen_status": "preparing" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/kds/items/{}/status", item1_id),
+        Some(&cashier_token),
+        Some(json!({ "kitchen_status": "served" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Barista advances item1: pending -> preparing -> ready
+    let (status, card) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/kds/items/{}/status", item1_id),
+        Some(&barista_token),
+        Some(json!({ "kitchen_status": "preparing" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(card["items"][0]["kitchen_status"], "preparing");
+    assert!(card["items"][0]["kitchen_updated_at"].is_string());
+
+    let (status, card) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/kds/items/{}/status", item1_id),
+        Some(&barista_token),
+        Some(json!({ "kitchen_status": "ready" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(card["items"][0]["kitchen_status"], "ready");
+
+    // Cashier CAN mark ready -> served
+    let (status, card) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/kds/items/{}/status", item1_id),
+        Some(&cashier_token),
+        Some(json!({ "kitchen_status": "served" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(card["items"][0]["kitchen_status"], "served");
+
+    // Cashier cannot bulk-serve order1 while item2 is still pending
+    let (status, _) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/kds/orders/{}/status", order1_id),
+        Some(&cashier_token),
+        Some(json!({ "kitchen_status": "served" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Barista marks whole order1 served -> moves to completed
+    let (status, card) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/kds/orders/{}/status", order1_id),
+        Some(&barista_token),
+        Some(json!({ "kitchen_status": "served" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(card["overall_status"], "served");
+
+    let (status, active_after) = send_json(
+        &app,
+        Method::GET,
+        "/api/kds/queue?status=active",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(active_after.as_array().unwrap().len(), 1);
+    assert_eq!(active_after[0]["id"], order2_id);
+
+    let (status, completed_after) = send_json(
+        &app,
+        Method::GET,
+        "/api/kds/queue?status=completed",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(completed_after.as_array().unwrap().len(), 1);
+    assert_eq!(completed_after[0]["id"], order1_id);
+
+    // Barista 86s a product -> SSE product.status_changed
+    let (status, _) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/products/{}/status", p2),
+        Some(&barista_token),
+        Some(json!({ "status": "out_of_stock" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let mut status_events = String::new();
+    for _ in 0..8 {
+        if let Ok(Some(Ok(frame))) =
+            tokio::time::timeout(std::time::Duration::from_millis(300), sse_body.frame()).await
+        {
+            if let Ok(data) = frame.into_data() {
+                status_events.push_str(&String::from_utf8_lossy(&data));
+                if status_events.contains("event: product.status_changed") {
+                    break;
+                }
+            }
+        }
+    }
+    assert!(
+        status_events.contains("event: product.status_changed"),
+        "expected product.status_changed SSE event, got: {}",
+        status_events
+    );
+}
+
+#[tokio::test]
+async fn phase2_shift_full_lifecycle_denominations_and_pin_handover_work() {
+    let (app, _db) = setup_app().await;
+    let admin_token = login_with_password(&app, "admin", "admin123").await;
+    let manager_token = login_with_password(&app, "manager", "manager123").await;
+    let cashier_token = login_with_password(&app, "cashier", "cashier123").await;
+    let barista_token = login_with_password(&app, "barista", "barista123").await;
+
+    // Barista blocked from shift endpoints
+    let (status, _) = send_json(&app, Method::GET, "/api/shifts/current", Some(&barista_token), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/shifts/open",
+        Some(&barista_token),
+        Some(json!({ "opening_float": 500_000 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Get a product for test orders
+    let (status, menu) = send_json(&app, Method::GET, "/api/menu/pos", Some(&cashier_token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let prod = &menu["products"][0];
+    let prod_id = prod["id"].as_str().unwrap().to_string();
+    let base_price = prod["base_price"].as_i64().unwrap();
+    let default_variant_adj = prod["variants"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|v| v["is_default"] == true).or_else(|| arr.first()))
+        .and_then(|v| v["price_adjustment"].as_i64())
+        .unwrap_or(0);
+    let unit_price = base_price + default_variant_adj;
+
+    // Backward compat: paying without any open shift still succeeds with shift_id = null
+    let (status, pre_shift_order) = send_json(
+        &app,
+        Method::POST,
+        "/api/orders",
+        Some(&cashier_token),
+        Some(json!({
+            "channel": "take_away",
+            "items": [{ "product_id": prod_id, "quantity": 1 }],
+            "payments": [{ "method": "cash", "amount": unit_price, "cash_received": unit_price }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(pre_shift_order["payments"][0]["shift_id"].is_null());
+    assert!(pre_shift_order["cash_ledger_entries"][0]["shift_id"].is_null());
+
+    // Open Shift 1
+    let (status, shift1) = send_json(
+        &app,
+        Method::POST,
+        "/api/shifts/open",
+        Some(&cashier_token),
+        Some(json!({ "opening_float": 1_000_000, "opening_note": "Mở ca sáng" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "open shift failed: {:?}", shift1);
+    let shift1_id = shift1["id"].as_str().unwrap().to_string();
+    assert!(shift1["shift_code"].as_str().unwrap().ends_with("-01"));
+
+    // Duplicate open shift -> 409 Conflict
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/shifts/open",
+        Some(&manager_token),
+        Some(json!({ "opening_float": 500_000 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Order A: Cash sale (2 units) -> auto-linked to shift1
+    let order_a_total = unit_price * 2;
+    let (status, order_a) = send_json(
+        &app,
+        Method::POST,
+        "/api/orders",
+        Some(&cashier_token),
+        Some(json!({
+            "channel": "take_away",
+            "items": [{ "product_id": prod_id, "quantity": 2 }],
+            "payments": [{ "method": "cash", "amount": order_a_total, "cash_received": order_a_total + 10_000 }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let order_a_id = order_a["id"].as_str().unwrap().to_string();
+    assert_eq!(order_a["payments"][0]["shift_id"], shift1_id);
+    assert_eq!(order_a["cash_ledger_entries"][0]["shift_id"], shift1_id);
+
+    // Order B: Split payment (20k cash + remainder bank_transfer)
+    let order_b_total = unit_price * 2;
+    let split_cash = 20_000_i64;
+    let split_bank = order_b_total - split_cash;
+    let (status, order_b) = send_json(
+        &app,
+        Method::POST,
+        "/api/orders",
+        Some(&cashier_token),
+        Some(json!({
+            "channel": "take_away",
+            "items": [{ "product_id": prod_id, "quantity": 2 }],
+            "payments": [
+                { "method": "cash", "amount": split_cash, "cash_received": 50_000 },
+                { "method": "bank_transfer", "amount": split_bank, "reference_code": "VQR123" }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(order_b["payments"][0]["shift_id"], shift1_id);
+    assert_eq!(order_b["payments"][1]["shift_id"], shift1_id);
+
+    // Order C: Draft order then pay via POST /pay (card)
+    let (status, order_c_draft) = send_json(
+        &app,
+        Method::POST,
+        "/api/orders",
+        Some(&cashier_token),
+        Some(json!({
+            "channel": "take_away",
+            "items": [{ "product_id": prod_id, "quantity": 1 }],
+            "payments": []
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let order_c_id = order_c_draft["id"].as_str().unwrap().to_string();
+    let (status, order_c) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/orders/{}/pay", order_c_id),
+        Some(&cashier_token),
+        Some(json!({
+            "payments": [{ "method": "card", "amount": unit_price }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(order_c["payments"][0]["shift_id"], shift1_id);
+
+    // Refund Order A -> refund_cash linked to shift1
+    let (status, refunded_a) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/orders/{}/refund", order_a_id),
+        Some(&manager_token),
+        Some(json!({ "reason": "Khách đổi ý" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let refund_entry = refunded_a["cash_ledger_entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["entry_type"] == "refund_cash")
+        .unwrap();
+    assert_eq!(refund_entry["shift_id"], shift1_id);
+
+    // Cash movements: cash_in 50k, cash_out 30k (with manager PIN 2222), cash_drop 200k
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/shifts/current/movements",
+        Some(&cashier_token),
+        Some(json!({ "movement_type": "cash_in", "amount": 50_000, "reason": "Bổ sung tiền lẻ" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, mov_out) = send_json(
+        &app,
+        Method::POST,
+        "/api/shifts/current/movements",
+        Some(&cashier_token),
+        Some(json!({
+            "movement_type": "cash_out",
+            "amount": 30_000,
+            "reason": "Mua đá viên",
+            "approved_by_pin": "2222"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(mov_out["movement"]["approved_by"].is_string());
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/shifts/current/movements",
+        Some(&cashier_token),
+        Some(json!({ "movement_type": "cash_drop", "amount": 200_000, "reason": "Nộp két tổng giữa ca" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // Check live formula in GET /api/shifts/current
+    let expected_cash = 1_000_000 + (order_a_total + split_cash) - order_a_total + 50_000 - 30_000 - 200_000;
+    assert_eq!(expected_cash, 840_000);
+    let (status, current) = send_json(&app, Method::GET, "/api/shifts/current", Some(&cashier_token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let active = &current["active_shift"];
+    assert_eq!(active["expected_cash"], expected_cash);
+    assert_eq!(active["total_cash_sales"], order_a_total + split_cash);
+    assert_eq!(active["total_cash_refunds"], order_a_total);
+    assert_eq!(active["total_bank_transfer"], split_bank);
+    assert_eq!(active["total_card_sales"], unit_price);
+    assert_eq!(active["total_cash_in"], 50_000);
+    assert_eq!(active["total_cash_out"], 30_000);
+    assert_eq!(active["total_cash_drop"], 200_000);
+    assert_eq!(active["total_orders_count"], 3);
+    assert_eq!(active["cash_ledger_entries"].as_array().unwrap().len(), 3);
+    assert_eq!(active["cash_movements"].as_array().unwrap().len(), 3);
+
+    // Close validations
+    // 1) invalid denom key
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/shifts/current/close",
+        Some(&cashier_token),
+        Some(json!({
+            "denominations": { "3000": 1 },
+            "cash_dropped_to_safe": 3000,
+            "next_shift_float": 0
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // 2) denom sum != explicit actual_cash
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/shifts/current/close",
+        Some(&cashier_token),
+        Some(json!({
+            "denominations": { "500000": 1, "200000": 1, "100000": 1, "50000": 1 },
+            "actual_cash": 840_000,
+            "cash_dropped_to_safe": 40_000,
+            "next_shift_float": 800_000
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // 3) variance != 0 without variance_reason
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/shifts/current/close",
+        Some(&cashier_token),
+        Some(json!({
+            "denominations": { "500000": 1, "200000": 1, "100000": 1, "50000": 1 },
+            "cash_dropped_to_safe": 50_000,
+            "next_shift_float": 800_000
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // 4) cash_dropped_to_safe + next_shift_float != actual_cash
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/shifts/current/close",
+        Some(&cashier_token),
+        Some(json!({
+            "denominations": { "500000": 1, "200000": 1, "100000": 1, "50000": 1 },
+            "variance_reason": "Thừa lẻ",
+            "cash_dropped_to_safe": 100_000,
+            "next_shift_float": 700_000
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // 5) wrong PIN -> 400 (NOT 401)
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/shifts/current/close",
+        Some(&cashier_token),
+        Some(json!({
+            "denominations": { "500000": 1, "200000": 1, "100000": 1, "50000": 1 },
+            "variance_reason": "Thừa lẻ",
+            "cash_dropped_to_safe": 50_000,
+            "next_shift_float": 800_000,
+            "handover_to_pin": "9999"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // 6) barista PIN -> 403
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/shifts/current/close",
+        Some(&cashier_token),
+        Some(json!({
+            "denominations": { "500000": 1, "200000": 1, "100000": 1, "50000": 1 },
+            "variance_reason": "Thừa lẻ",
+            "cash_dropped_to_safe": 50_000,
+            "next_shift_float": 800_000,
+            "handover_to_pin": "4444"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Successful close with +10k surplus and manager PIN 2222
+    let (status, closed) = send_json(
+        &app,
+        Method::POST,
+        "/api/shifts/current/close",
+        Some(&cashier_token),
+        Some(json!({
+            "denominations": { "500000": 1, "200000": 1, "100000": 1, "50000": 1 },
+            "actual_cash": 850_000,
+            "variance_reason": "Khách để lại tiền lẻ thừa",
+            "cash_dropped_to_safe": 50_000,
+            "next_shift_float": 800_000,
+            "handover_to_pin": "2222",
+            "closing_note": "Bàn giao ca sáng sang ca chiều"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "close shift failed: {:?}", closed);
+    assert_eq!(closed["status"], "closed");
+    assert_eq!(closed["expected_cash"], 840_000);
+    assert_eq!(closed["actual_cash"], 850_000);
+    assert_eq!(closed["cash_variance"], 10_000);
+    assert_eq!(closed["cash_dropped_to_safe"], 50_000);
+    assert_eq!(closed["next_shift_float"], 800_000);
+    assert!(closed["handover_to_user_id"].is_string());
+    assert!(closed["handover_verified_at"].is_string());
+    assert_eq!(closed["denominations"]["500000"], 1);
+
+    // Confirm plaintext PIN is NEVER logged in audit_logs
+    let (status, audits) = send_json(
+        &app,
+        Method::GET,
+        "/api/audit-logs?page=1&page_size=50",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let audit_str = audits.to_string();
+    assert!(!audit_str.contains("\"2222\""), "plaintext PIN leaked into audit_logs!");
+    assert!(audit_str.contains("shift.open"));
+    assert!(audit_str.contains("shift.cash_movement"));
+    assert!(audit_str.contains("shift.close"));
+
+    // Next shift suggests 800_000 and links previous_shift_id
+    let (status, cur_after) = send_json(&app, Method::GET, "/api/shifts/current", Some(&cashier_token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(cur_after["active_shift"].is_null());
+    assert_eq!(cur_after["suggested_opening_float"], 800_000);
+
+    let (status, shift2) = send_json(
+        &app,
+        Method::POST,
+        "/api/shifts/open",
+        Some(&manager_token),
+        Some(json!({ "opening_float": 800_000 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(shift2["shift_code"].as_str().unwrap().ends_with("-02"));
+    assert_eq!(shift2["previous_shift_id"], shift1_id);
+
+    // List & detail endpoints
+    let (status, list) = send_json(&app, Method::GET, "/api/shifts?page=1&page_size=10", Some(&admin_token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list["total"], 2);
+
+    let (status, zreport) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/shifts/{}", shift1_id),
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(zreport["cash_ledger_entries"].as_array().unwrap().len(), 3);
+    assert_eq!(zreport["cash_movements"].as_array().unwrap().len(), 3);
+}

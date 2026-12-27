@@ -2,9 +2,11 @@ pub mod audit;
 pub mod auth;
 pub mod cash_ledger;
 pub mod health;
+pub mod kds;
 pub mod menu;
 pub mod orders;
 pub mod settings;
+pub mod shifts;
 pub mod tables;
 pub mod users;
 
@@ -18,17 +20,23 @@ use tower_http::{
     trace::TraceLayer,
 };
 
-use crate::{config::Config, db::DbPool};
+use crate::{config::Config, db::DbPool, realtime::RealtimeHub};
 
 #[derive(Clone)]
 pub struct AppState {
     pub db: DbPool,
     pub config: Config,
+    pub realtime: RealtimeHub,
 }
 
 pub fn create_router(db: DbPool, config: Config) -> Router {
     let cors = build_cors_layer(&config.cors_origin);
-    let state = AppState { db, config };
+    let realtime = RealtimeHub::default();
+    let state = AppState {
+        db,
+        config,
+        realtime,
+    };
 
     let api_routes = Router::new()
         .route("/health", get(health::health_check))
@@ -131,7 +139,22 @@ pub fn create_router(db: DbPool, config: Config) -> Router {
         .route("/orders/{id}/pay", post(orders::pay_order))
         .route("/orders/{id}/cancel", post(orders::cancel_order))
         .route("/orders/{id}/refund", post(orders::refund_order))
-        .route("/cash-ledger", get(cash_ledger::list_cash_ledger));
+        .route("/cash-ledger", get(cash_ledger::list_cash_ledger))
+        // Phase 2: Realtime Barista KDS
+        .route("/kds/stream", get(kds::stream_events))
+        .route("/kds/queue", get(kds::get_kds_queue))
+        .route("/kds/items/{item_id}/status", patch(kds::update_item_status))
+        .route(
+            "/kds/orders/{order_id}/status",
+            patch(kds::update_order_status),
+        )
+        // Phase 2: Shifts, Cash Movements & 2-party PIN Handover
+        .route("/shifts", get(shifts::list_shifts))
+        .route("/shifts/current", get(shifts::get_current_shift))
+        .route("/shifts/open", post(shifts::open_shift))
+        .route("/shifts/current/movements", post(shifts::create_movement))
+        .route("/shifts/current/close", post(shifts::close_shift))
+        .route("/shifts/{id}", get(shifts::get_shift));
 
     Router::new()
         .nest("/api", api_routes)

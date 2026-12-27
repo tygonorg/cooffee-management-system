@@ -5,14 +5,22 @@ import type {
   CafeTable,
   CashLedgerParams,
   CashLedgerResponse,
+  CashMovementEntry,
   Category,
+  CloseShiftPayload,
+  CreateCashMovementPayload,
   CreateOrderPayload,
   CreateUserPayload,
+  CurrentShiftResponse,
   DiscountType,
   HealthResponse,
+  KdsOrderCard,
+  KitchenStatus,
   ListOrdersParams,
+  ListShiftsParams,
   ListUsersParams,
   ModifierGroup,
+  OpenShiftPayload,
   OrderChannel,
   OrderDetail,
   OrderItemInput,
@@ -25,6 +33,8 @@ import type {
   SalesSummaryResponse,
   SaveModifierGroupPayload,
   SaveProductPayload,
+  ShiftDetail,
+  ShiftListResponse,
   StoreSettings,
   TableStatus,
   UpdateStoreSettingsPayload,
@@ -412,4 +422,62 @@ export const api = {
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return request<CashLedgerResponse>(`/cash-ledger${suffix}`);
   },
+
+  // Phase 2: Realtime Barista KDS
+  kdsStreamUrl: () => {
+    const token = getStoredToken();
+    const qs = token ? `?token=${encodeURIComponent(token)}` : '';
+    return `${API_BASE}/kds/stream${qs}`;
+  },
+
+  getKdsQueue: (status: 'active' | 'completed' = 'active') =>
+    request<KdsOrderCard[]>(`/kds/queue?status=${status}`),
+
+  updateKdsItemStatus: (itemId: string, kitchenStatus: KitchenStatus) =>
+    request<KdsOrderCard>(`/kds/items/${encodeURIComponent(itemId)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ kitchen_status: kitchenStatus }),
+    }),
+
+  updateKdsOrderStatus: (orderId: string, kitchenStatus: KitchenStatus) =>
+    request<KdsOrderCard>(`/kds/orders/${encodeURIComponent(orderId)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ kitchen_status: kitchenStatus }),
+    }),
+
+  // Phase 2: Shifts, Cash Movements & Handover
+  getCurrentShift: () => request<CurrentShiftResponse>('/shifts/current'),
+
+  openShift: (payload: OpenShiftPayload) =>
+    request<ShiftDetail>('/shifts/open', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  createCashMovement: (payload: CreateCashMovementPayload) =>
+    request<{ movement: CashMovementEntry; shift: ShiftDetail }>('/shifts/current/movements', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  closeShift: (payload: CloseShiftPayload) =>
+    request<ShiftDetail>('/shifts/current/close', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  listShifts: (params?: ListShiftsParams) => {
+    const qs = new URLSearchParams();
+    if (params?.date) qs.set('date', params.date);
+    if (params?.from_date) qs.set('from_date', params.from_date);
+    if (params?.to_date) qs.set('to_date', params.to_date);
+    if (params?.opened_by) qs.set('opened_by', params.opened_by);
+    if (params?.status) qs.set('status', params.status);
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.page_size) qs.set('page_size', String(params.page_size));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<ShiftListResponse>(`/shifts${suffix}`);
+  },
+
+  getShift: (id: string) => request<ShiftDetail>(`/shifts/${encodeURIComponent(id)}`),
 };

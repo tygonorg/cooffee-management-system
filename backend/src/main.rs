@@ -3,6 +3,7 @@ mod config;
 mod db;
 mod error;
 mod models;
+mod realtime;
 mod routes;
 
 #[cfg(test)]

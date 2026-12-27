@@ -1,9 +1,11 @@
 pub mod audit;
 pub mod cash_ledger;
 pub mod dashboard;
+pub mod kds;
 pub mod menu;
 pub mod orders;
 pub mod settings;
+pub mod shifts;
 pub mod tables;
 pub mod time;
 pub mod users;

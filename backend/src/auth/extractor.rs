@@ -35,6 +35,34 @@ impl AuthUser {
     }
 }
 
+pub async fn authenticate_token(token: &str, state: &AppState) -> AppResult<UserPublic> {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::Unauthorized(
+            "Thiếu hoặc sai định dạng Bearer token.".to_string(),
+        ));
+    }
+
+    let claims = decode_token(trimmed, &state.config.jwt_secret)?;
+
+    // Always re-fetch live user state so locking/role changes apply immediately
+    let record = state
+        .db
+        .find_user_record_by_id(&claims.sub)
+        .await?
+        .ok_or_else(|| {
+            AppError::Unauthorized("Tài khoản không còn tồn tại trong hệ thống.".to_string())
+        })?;
+
+    if !record.is_active {
+        return Err(AppError::Unauthorized(
+            "Tài khoản của bạn đã bị khóa. Vui lòng liên hệ quản lý.".to_string(),
+        ));
+    }
+
+    UserPublic::try_from(record)
+}
+
 impl FromRequestParts<AppState> for AuthUser {
     type Rejection = AppError;
 
@@ -59,24 +87,7 @@ impl FromRequestParts<AppState> for AuthUser {
                 AppError::Unauthorized("Thiếu hoặc sai định dạng Bearer token.".to_string())
             })?;
 
-        let claims = decode_token(token, &state.config.jwt_secret)?;
-
-        // Always re-fetch live user state so locking/role changes apply immediately
-        let record = state
-            .db
-            .find_user_record_by_id(&claims.sub)
-            .await?
-            .ok_or_else(|| {
-                AppError::Unauthorized("Tài khoản không còn tồn tại trong hệ thống.".to_string())
-            })?;
-
-        if !record.is_active {
-            return Err(AppError::Unauthorized(
-                "Tài khoản của bạn đã bị khóa. Vui lòng liên hệ quản lý.".to_string(),
-            ));
-        }
-
-        let user = UserPublic::try_from(record)?;
+        let user = authenticate_token(token, state).await?;
         Ok(Self { user })
     }
 }

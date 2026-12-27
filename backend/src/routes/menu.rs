@@ -189,6 +189,16 @@ pub async fn update_product_status(
             details: json!({ "name": item.name, "status": item.status }),
         })
         .await?;
+    state.realtime.publish(
+        "product.status_changed",
+        json!({
+            "product_id": item.id,
+            "sku": item.sku,
+            "name": item.name,
+            "status": item.status,
+            "updated_by": auth.id(),
+        }),
+    );
     Ok(Json(item))
 }
 

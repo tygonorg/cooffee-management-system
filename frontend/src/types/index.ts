@@ -454,3 +454,148 @@ export interface SalesSummaryResponse {
     order_count: number;
   }[];
 }
+
+// =====================================================================
+// Phase 2: Realtime Barista KDS & Shifts / Denominations / Handover
+// =====================================================================
+
+export type KitchenStatus = 'pending' | 'preparing' | 'ready' | 'served';
+export type ShiftStatus = 'open' | 'closed';
+export type CashMovementType = 'cash_in' | 'cash_out' | 'cash_drop';
+
+export interface RealtimeEventPayload<T = Record<string, unknown>> {
+  event: string;
+  timestamp: string;
+  data: T;
+}
+
+export interface KdsOrderItem {
+  id: string;
+  order_id: string;
+  product_id: string | null;
+  product_name_snapshot: string;
+  variant_name_snapshot: string;
+  quantity: number;
+  notes: string;
+  kitchen_status: KitchenStatus;
+  kitchen_updated_at: string | null;
+  modifiers: OrderItemModifier[];
+  created_at: string;
+}
+
+export interface KdsOrderCard {
+  id: string;
+  invoice_number: string;
+  channel: OrderChannel;
+  delivery_source: string | null;
+  table_id: string | null;
+  table_name: string | null;
+  zone_name: string | null;
+  status: OrderStatus;
+  overall_status: KitchenStatus;
+  notes: string;
+  elapsed_seconds: number;
+  items: KdsOrderItem[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ShiftRow {
+  id: string;
+  shift_code: string;
+  status: ShiftStatus;
+  opened_by: string;
+  opened_by_name: string | null;
+  opened_at: string;
+  opening_float: number;
+  previous_shift_id: string | null;
+  opening_note: string;
+  closed_by: string | null;
+  closed_by_name: string | null;
+  closed_at: string | null;
+  expected_cash: number;
+  actual_cash: number | null;
+  cash_variance: number | null;
+  variance_reason: string;
+  cash_denominations_json: string;
+  cash_dropped_to_safe: number;
+  next_shift_float: number;
+  handover_to_user_id: string | null;
+  handover_to_user_name: string | null;
+  handover_verified_at: string | null;
+  total_orders_count: number;
+  total_cash_sales: number;
+  total_cash_refunds: number;
+  total_bank_transfer: number;
+  total_card_sales: number;
+  total_ewallet_sales: number;
+  total_cash_in: number;
+  total_cash_out: number;
+  total_cash_drop: number;
+  closing_note: string;
+}
+
+export interface CashMovementEntry {
+  id: string;
+  shift_id: string;
+  movement_type: CashMovementType;
+  amount: number;
+  reason: string;
+  created_by: string;
+  created_by_name: string | null;
+  approved_by: string | null;
+  approved_by_name: string | null;
+  created_at: string;
+}
+
+export interface ShiftDetail extends ShiftRow {
+  denominations: Record<string, number>;
+  cash_ledger_entries: CashLedgerEntry[];
+  cash_movements: CashMovementEntry[];
+}
+
+export interface CurrentShiftResponse {
+  active_shift: ShiftDetail | null;
+  last_closed_shift: ShiftRow | null;
+  suggested_opening_float: number;
+}
+
+export interface ShiftListResponse {
+  items: ShiftRow[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface OpenShiftPayload {
+  opening_float: number;
+  opening_note?: string;
+}
+
+export interface CreateCashMovementPayload {
+  movement_type: CashMovementType;
+  amount: number;
+  reason: string;
+  approved_by_pin?: string;
+}
+
+export interface CloseShiftPayload {
+  denominations?: Record<string, number>;
+  actual_cash?: number;
+  variance_reason?: string;
+  cash_dropped_to_safe: number;
+  next_shift_float: number;
+  handover_to_pin?: string;
+  closing_note?: string;
+}
+
+export interface ListShiftsParams {
+  date?: string;
+  from_date?: string;
+  to_date?: string;
+  opened_by?: string;
+  status?: ShiftStatus | '';
+  page?: number;
+  page_size?: number;
+}
