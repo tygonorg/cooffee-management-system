@@ -14,7 +14,19 @@ Nền tảng quản lý quán cà phê hoàn chỉnh từ **Phase 0 → Phase 6*
 > - **Phase 5** — Sổ quỹ Đa tài khoản, Chi phí, Báo cáo P&L / Điểm hòa vốn, Menu Engineering, CSV & Nhân sự / Chấm công PIN (`68/68 PASS`) · [PHASE_5_SUMMARY.md](docs/PHASE_5_SUMMARY.md)
 > - **Phase 6** — QR Order tự gọi món tại bàn (offline SVG QR), Sao lưu & Kiểm tra toàn vẹn DB (`VACUUM INTO` / `pg_dump` / Verify / Download), Rate Limiting, Security Headers, Graceful Shutdown, Nginx SSE & Code Splitting · [PHASE_6_SUMMARY.md](docs/PHASE_6_SUMMARY.md)
 >
-> Hướng dẫn triển khai thực tế tại quán & production: **[docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md)**.
+> **Hướng dẫn Sử dụng (User Manual đầy đủ kèm 20 ảnh thao tác thực tế):** **[docs/USER_MANUAL.md](docs/USER_MANUAL.md)** — dành cho Chủ quán, Quản lý ca, Thu ngân, Pha chế & Khách QR Order.  
+> **Hướng dẫn triển khai thực tế tại quán & production:** **[docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md)**.
+
+## Hướng dẫn Sử dụng Nhanh
+
+Toàn bộ quy trình vận hành thực tế đã được biên soạn bằng Tiếng Việt kèm **20 ảnh chụp màn hình sắc nét** tại **[docs/USER_MANUAL.md](docs/USER_MANUAL.md)**, bao gồm:
+- Phân quyền 4 vai trò, đăng nhập Mật khẩu & bàn phím **Mã PIN** cho máy POS
+- **Tổng quan Dashboard**, **Sơ đồ bàn**, **POS cảm ứng**, **VietQR động**, **Split Payment** & in bill nhiệt `80mm`/`58mm`
+- **Quầy Pha chế Realtime (Barista KDS)**, báo hết món `86 item`, **Sổ cái Tiền mặt theo Hóa đơn**
+- **Quản lý Ca**, kiểm đếm mệnh giá VNĐ `500k → 1k`, bàn giao PIN 2 bên & **Z-Report**
+- **Công thức BOM / Giá vốn WAC**, **Kho nguyên liệu**, **Nhà cung cấp & Công nợ VietQR**
+- **CRM Tích điểm / Khuyến mãi**, **Báo cáo P&L / Điểm hòa vốn / Sổ quỹ / Menu Engineering / CSV**
+- **Chấm công nhanh PIN / Lịch phân ca / Bảng lương**, **QR Order tại bàn**, **Sao lưu DB** & **FAQ xử lý sự cố**
 
 ## Cấu trúc thư mục
 
